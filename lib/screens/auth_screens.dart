@@ -38,7 +38,7 @@ class _LegacyLocalLoginScreenState extends State<LegacyLocalLoginScreen> {
   final _passwordController = TextEditingController();
   final _codeController = TextEditingController();
   final _random = Random.secure();
-  _LoginMode _mode = _LoginMode.password;
+  _LoginMode _mode = _LoginMode.code;
   bool _obscurePassword = true;
   int _countdown = 0;
   String? _localCode;
@@ -94,12 +94,12 @@ class _LegacyLocalLoginScreenState extends State<LegacyLocalLoginScreen> {
                     SegmentedButton<_LoginMode>(
                       segments: const [
                         ButtonSegment(
-                          value: _LoginMode.password,
-                          label: Text('密码登录'),
-                        ),
-                        ButtonSegment(
                           value: _LoginMode.code,
                           label: Text('验证码登录'),
+                        ),
+                        ButtonSegment(
+                          value: _LoginMode.password,
+                          label: Text('密码登录'),
                         ),
                       ],
                       selected: {_mode},
@@ -299,7 +299,7 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
   final _codeController = TextEditingController();
   final _authService = AuthService();
   final _random = Random.secure();
-  _LoginMode _mode = _LoginMode.password;
+  _LoginMode _mode = _LoginMode.code;
   bool _obscurePassword = true;
   bool _acceptedTerms = false;
   bool _submitting = false;
@@ -398,19 +398,23 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
                                 children: [
                                   Expanded(
                                     child: _LoginModeTab(
-                                      label: '密码登录',
-                                      selected: _mode == _LoginMode.password,
+                                      key: const ValueKey('login-mode-code'),
+                                      label: '验证码登录',
+                                      selected: _mode == _LoginMode.code,
                                       onTap: () => setState(
-                                        () => _mode = _LoginMode.password,
+                                        () => _mode = _LoginMode.code,
                                       ),
                                     ),
                                   ),
                                   Expanded(
                                     child: _LoginModeTab(
-                                      label: '验证码登录',
-                                      selected: _mode == _LoginMode.code,
+                                      key: const ValueKey(
+                                        'login-mode-password',
+                                      ),
+                                      label: '密码登录',
+                                      selected: _mode == _LoginMode.password,
                                       onTap: () => setState(
-                                        () => _mode = _LoginMode.code,
+                                        () => _mode = _LoginMode.password,
                                       ),
                                     ),
                                   ),
@@ -1053,6 +1057,7 @@ class _LoginBrandPanel extends StatelessWidget {
 
 class _LoginModeTab extends StatelessWidget {
   const _LoginModeTab({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,

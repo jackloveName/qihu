@@ -80,7 +80,7 @@ void main() {
     );
   });
 
-  test('用户资料解析 borrowFlag 并仅接受数字 1', () async {
+  test('用户资料解析 borrowFlag 时接受数字 1 和字符串 1', () async {
     final auth = AuthService(
       bypassNetworkForTests: false,
       client: MockClient((request) async {
@@ -88,7 +88,11 @@ void main() {
           jsonEncode({
             'code': '00000',
             'data': {
-              'userInfo': {'nickName': 'User', 'borrowFlag': 1},
+              'userInfo': {
+                'nickName': 'User',
+                'userId': 'user-1001',
+                'borrowFlag': 1,
+              },
             },
           }),
           200,
@@ -101,6 +105,7 @@ void main() {
       fallbackPhone: '13800138000',
     );
     expect(profile.borrowFlag, 1);
+    expect(profile.userId, 'user-1001');
 
     expect(
       const UserProfile(name: '小王', phone: '13800138000').borrowFlag,
@@ -126,7 +131,7 @@ void main() {
       'token',
       fallbackPhone: '13800138000',
     );
-    expect(stringFlagProfile.borrowFlag, isNull);
+    expect(stringFlagProfile.borrowFlag, 1);
   });
 
   test('账号资料完成标记可以跨设备读取和保存', () async {
@@ -188,39 +193,28 @@ void main() {
     expect(content, isNot(contains('<p>')));
   });
 
-  test('版本号按数字逐段比较并解析平台字段', () {
+  test('版本号按数字逐段比较并解析 iOS 字段', () {
     expect(AppUpdateService.compareVersions('1.10.0', '1.9.9'), greaterThan(0));
-    final update = AppUpdateService.parseUpdateInfo(
-      {
-        'iosAppVersion': '1.10.0',
-        'iosAppDownloadUrl': 'https://example.test/app',
-        'iosUpdateType': '2',
-        'iosVersionDesc': '修复问题',
-      },
-      currentVersion: '1.9.9',
-      isIOS: true,
-    );
+    final update = AppUpdateService.parseUpdateInfo({
+      'iosAppVersion': '1.10.0',
+      'iosAppDownloadUrl': 'https://example.test/app',
+      'iosUpdateType': '2',
+      'iosVersionDesc': '修复问题',
+    }, currentVersion: '1.9.9');
 
     expect(update, isNotNull);
     expect(update!.version, '1.10.0');
     expect(update.force, isTrue);
     expect(update.downloadUrl, 'https://example.test/app');
     expect(update.notes, '修复问题');
-    expect(update.platform, AppUpdatePlatform.ios);
 
-    final android = AppUpdateService.parseUpdateInfo(
-      {
-        'androidVersion': '2.1.0',
-        'androidAppDownloadUrl': 'https://example.test/qihu.apk',
-        'androidUpdateType': '1',
-        'androidUpdateWay': '2',
-        'androidVersionDesc': '安卓应用内安装',
-      },
-      currentVersion: '2.0.0',
-      isIOS: false,
-    );
-    expect(android!.platform, AppUpdatePlatform.android);
-    expect(android.androidMode, AndroidUpdateMode.inApp);
-    expect(android.notes, '安卓应用内安装');
+    final androidOnly = AppUpdateService.parseUpdateInfo({
+      'androidVersion': '2.1.0',
+      'androidAppDownloadUrl': 'https://example.test/qihu.apk',
+      'androidUpdateType': '1',
+      'androidUpdateWay': '2',
+      'androidVersionDesc': '安卓应用内安装',
+    }, currentVersion: '2.0.0');
+    expect(androidOnly, isNull);
   });
 }

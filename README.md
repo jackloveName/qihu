@@ -23,6 +23,7 @@ flutter build ios --release --no-codesign
 ## 协议与游客模式
 
 - 隐私政策和平台注册协议仅读取后台配置，App 不内置兜底条款。
+- 登录页默认进入手机验证码登录，仍可切换密码登录。
 - 游客模式无需勾选协议即可进入；会员登录仍需主动勾选同意。
 - 会员协议版本升级后会要求重新确认，游客模式不受影响。
 
@@ -41,13 +42,6 @@ flutter build ios --release --no-codesign
 - 选择器支持按城市或省份搜索，数据随 App 离线提供。
 - 天气查询会通过公开地理编码服务解析所选城市坐标，再读取公开天气数据。
 
-## App 更新
 
-- 自动检查失败只记录调试日志；手动检查会明确提示已是最新版本或检查失败。
-- iOS 使用 `iosAppVersion`、`iosAppDownloadUrl`、`iosUpdateType` 和 `iosVersionDesc`。
-- Android 使用 `androidVersion`、`androidAppDownloadUrl`、`androidUpdateType` 和 `androidVersionDesc`。
-- `androidUpdateWay=2` 或 `androidUpdateMode=2` 时使用应用内下载安装，其他值使用浏览器下载。
-- 应用内更新会显示下载进度、调用系统安装器，并在安装页面返回后自动重启。
-- `*UpdateType=2` 为强制更新，弹窗始终显示“必须更新”提示。
 
 1、游客模式不需要同意隐私政策和平台注册协议

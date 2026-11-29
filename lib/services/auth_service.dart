@@ -24,6 +24,7 @@ class UserProfile {
   const UserProfile({
     required this.name,
     required this.phone,
+    this.userId = '',
     this.avatarPath = '',
     this.birthday = '',
     this.gender = '',
@@ -32,6 +33,7 @@ class UserProfile {
 
   final String name;
   final String phone;
+  final String userId;
   final String avatarPath;
   final String birthday;
   final String gender;
@@ -139,6 +141,7 @@ class AuthService {
                     fallbackPhone)
                 .toString(),
         phone: (user['phone'] ?? user['mobile'] ?? fallbackPhone).toString(),
+        userId: (user['userId'] ?? user['uid'] ?? user['id'] ?? '').toString(),
         avatarPath: _resolveAvatarPath(
           (user['pic'] ??
                   user['avatar'] ??
@@ -232,6 +235,8 @@ class AuthService {
   }
 
   static int? _parseFlag(Object? value) {
-    return value is num && value == 1 ? 1 : null;
+    if (value is num) return value == 1 ? 1 : null;
+    final parsed = num.tryParse(value?.toString().trim() ?? '');
+    return parsed == 1 ? 1 : null;
   }
 }

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -23,21 +21,13 @@ class AppUpdateInfo {
     required this.downloadUrl,
     required this.notes,
     required this.force,
-    this.platform = AppUpdatePlatform.android,
-    this.androidMode = AndroidUpdateMode.browser,
   });
 
   final String version;
   final String downloadUrl;
   final String notes;
   final bool force;
-  final AppUpdatePlatform platform;
-  final AndroidUpdateMode androidMode;
 }
-
-enum AppUpdatePlatform { ios, android }
-
-enum AndroidUpdateMode { browser, inApp }
 
 enum UpdateCheckStatus { updateAvailable, upToDate, skipped, failed }
 
@@ -46,11 +36,13 @@ class AppUpdateCheckResult {
     required this.status,
     this.info,
     this.message = '',
+    this.dialogShown = false,
   });
 
   final UpdateCheckStatus status;
   final AppUpdateInfo? info;
   final String message;
+  final bool dialogShown;
 }
 
 class AppUpdateService {
@@ -60,9 +52,13 @@ class AppUpdateService {
   }
 
   static const _skipKey = 'qihu.appUpdate.skipped';
-  static const _platformChannel = MethodChannel('qihu/app_update');
   final ApiClient _api;
   late final ConfigApi _config;
+
+  @visibleForTesting
+  static bool supportsPlatform(TargetPlatform platform) {
+    return platform == TargetPlatform.iOS;
+  }
 
   Future<AppUpdateCheckResult> checkAndShow(
     BuildContext context, {
@@ -73,15 +69,24 @@ class AppUpdateService {
       if (manual && context.mounted) {
         showAppMessage(context, '当前账号暂未开放更新检查');
       }
+      _api.close();
       return const AppUpdateCheckResult(
         status: UpdateCheckStatus.skipped,
         message: '当前账号未开放更新检查',
+      );
+    }
+    if (!supportsPlatform(defaultTargetPlatform)) {
+      _api.close();
+      return const AppUpdateCheckResult(
+        status: UpdateCheckStatus.skipped,
+        message: '仅 iOS 支持检查更新',
       );
     }
     if (Platform.environment.containsKey('FLUTTER_TEST')) {
       if (manual && context.mounted) {
         showAppMessage(context, '测试环境不执行远程更新检查');
       }
+      _api.close();
       return const AppUpdateCheckResult(
         status: UpdateCheckStatus.upToDate,
         message: '当前已是最新版本',
@@ -91,11 +96,7 @@ class AppUpdateService {
       final raw = await _config.readPublic(ApiSettings.appBrand);
       final config = _configMap(raw);
       final package = await PackageInfo.fromPlatform();
-      final update = parseUpdateInfo(
-        config,
-        currentVersion: package.version,
-        isIOS: defaultTargetPlatform == TargetPlatform.iOS,
-      );
+      final update = parseUpdateInfo(config, currentVersion: package.version);
       if (update == null) {
         if (manual && context.mounted) showAppMessage(context, '当前已是最新版本');
         return const AppUpdateCheckResult(
@@ -152,13 +153,14 @@ class AppUpdateService {
                 : null,
             onUpdate: update.downloadUrl.isEmpty
                 ? null
-                : () => _handleUpdate(dialogContext, update),
+                : () => _openDownload(dialogContext, update.downloadUrl),
           ),
         ),
       );
       return AppUpdateCheckResult(
         status: UpdateCheckStatus.updateAvailable,
         info: update,
+        dialogShown: true,
       );
     } on Object catch (error) {
       if (kDebugMode) debugPrint('App update check failed: $error');
@@ -174,15 +176,6 @@ class AppUpdateService {
     }
   }
 
-  Future<void> _handleUpdate(BuildContext context, AppUpdateInfo info) async {
-    if (info.platform == AppUpdatePlatform.android &&
-        info.androidMode == AndroidUpdateMode.inApp) {
-      await _downloadAndInstall(context, info);
-      return;
-    }
-    await _openDownload(context, info.downloadUrl);
-  }
-
   Future<void> _openDownload(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
     final opened =
@@ -196,91 +189,13 @@ class AppUpdateService {
     }
   }
 
-  Future<void> _downloadAndInstall(
-    BuildContext context,
-    AppUpdateInfo info,
-  ) async {
-    final uri = Uri.tryParse(info.downloadUrl);
-    if (uri == null) {
-      if (context.mounted) showAppMessage(context, '下载地址无效');
-      return;
-    }
-    final progress = ValueNotifier<double?>(null);
-    var progressOpen = false;
-    final client = http.Client();
-    try {
-      unawaited(
-        showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => _DownloadProgressDialog(
-            version: info.version,
-            progress: progress,
-          ),
-        ),
-      );
-      progressOpen = true;
-      final request = http.Request('GET', uri);
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode >= 400) {
-        throw HttpException('HTTP ${response.statusCode}', uri: uri);
-      }
-      final total = response.contentLength;
-      final directory = await getTemporaryDirectory();
-      final file = File(
-        '${directory.path}/qihu_update_${DateTime.now().millisecondsSinceEpoch}.apk',
-      );
-      final sink = file.openWrite();
-      var received = 0;
-      try {
-        await for (final chunk in response.stream) {
-          sink.add(chunk);
-          received += chunk.length;
-          if (total != null && total > 0) {
-            progress.value = (received / total).clamp(0.0, 1.0);
-          }
-        }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
-      if (progressOpen && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        progressOpen = false;
-      }
-      await _platformChannel.invokeMethod<void>('installApk', {
-        'path': file.path,
-      });
-    } on Object catch (error) {
-      if (progressOpen && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        progressOpen = false;
-      }
-      if (context.mounted) {
-        showAppMessage(
-          context,
-          '更新包下载或安装失败：${error.toString().replaceFirst('Exception: ', '')}',
-        );
-      }
-    } finally {
-      client.close();
-    }
-  }
-
   @visibleForTesting
   static AppUpdateInfo? parseUpdateInfo(
     Map<String, Object?> config, {
     required String currentVersion,
-    required bool isIOS,
   }) {
     final latest =
-        _text(
-          isIOS
-              ? config['iosAppVersion']
-              : config['androidVersion'] ?? config['androidAppVersion'],
-        ) ??
+        _text(config['iosAppVersion']) ??
         _text(config['version']) ??
         _text(config['versionName']) ??
         _text(config['latestVersion']) ??
@@ -288,29 +203,17 @@ class AppUpdateService {
         _text(config['appVersion']) ??
         '';
     if (latest.isEmpty) return null;
-    final type = int.tryParse(
-      _text(isIOS ? config['iosUpdateType'] : config['androidUpdateType']) ??
-          '1',
-    );
+    final type = int.tryParse(_text(config['iosUpdateType']) ?? '1');
     if (type == 0 || compareVersions(latest, currentVersion) <= 0) return null;
     final url =
-        _text(
-          isIOS
-              ? config['iosAppDownloadUrl']
-              : config['androidAppDownloadUrl'] ?? config['androidUrl'],
-        ) ??
+        _text(config['iosAppDownloadUrl']) ??
         _text(config['h5DownloadUrl']) ??
         _text(config['url']) ??
         _text(config['downloadUrl']) ??
         _text(config['storeUrl']) ??
-        _text(config['apkUrl']) ??
         '';
     final notes =
-        _text(
-          isIOS
-              ? config['iosVersionDesc'] ?? config['iosUpdateContent']
-              : config['androidVersionDesc'] ?? config['androidUpdateContent'],
-        ) ??
+        _text(config['iosVersionDesc'] ?? config['iosUpdateContent']) ??
         _text(config['notes']) ??
         _text(config['note']) ??
         _text(config['content']) ??
@@ -319,37 +222,12 @@ class AppUpdateService {
         _text(config['updateLog']) ??
         _text(config['versionDesc']) ??
         '';
-    final isIOSPlatform = isIOS;
-    final androidMode = _androidUpdateMode(config);
     return AppUpdateInfo(
       version: latest,
       downloadUrl: url,
       notes: notes,
       force: type == 2,
-      platform: isIOSPlatform
-          ? AppUpdatePlatform.ios
-          : AppUpdatePlatform.android,
-      androidMode: androidMode,
     );
-  }
-
-  static AndroidUpdateMode _androidUpdateMode(Map<String, Object?> config) {
-    final value =
-        _text(
-          config['androidUpdateWay'] ??
-              config['androidUpdateMode'] ??
-              config['androidDownloadMode'] ??
-              config['androidInstallMode'],
-        )?.toLowerCase() ??
-        '';
-    if (value == '2' ||
-        value.contains('inapp') ||
-        value.contains('in_app') ||
-        value.contains('download') ||
-        value.contains('install')) {
-      return AndroidUpdateMode.inApp;
-    }
-    return AndroidUpdateMode.browser;
   }
 
   @visibleForTesting
@@ -392,8 +270,6 @@ class AppUpdateService {
         if (map.keys.any(
           (key) => const {
             'iosAppVersion',
-            'androidVersion',
-            'androidAppVersion',
             'version',
             'versionName',
             'latestVersion',
@@ -443,17 +319,10 @@ class AppUpdateDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isIOS = info.platform == AppUpdatePlatform.ios;
     final notes = info.notes.isEmpty
-        ? isIOS
-              ? '包含 App Store 版本的体验优化和问题修复。'
-              : '包含最新版本的体验优化和问题修复。'
+        ? '包含 App Store 版本的体验优化和问题修复。'
         : info.notes;
-    final actionLabel = isIOS
-        ? '打开 App Store'
-        : info.androidMode == AndroidUpdateMode.inApp
-        ? '下载并安装'
-        : '浏览器下载';
+    const actionLabel = '打开 App Store';
     return Dialog(
       key: const ValueKey('app-update-dialog'),
       backgroundColor: Colors.transparent,
@@ -529,11 +398,7 @@ class AppUpdateDialog extends StatelessWidget {
                 const SizedBox(height: 9),
               ],
               Text(
-                info.force
-                    ? isIOS
-                          ? 'iOS 版本必须更新'
-                          : 'Android 版本必须更新'
-                    : '发现新版本',
+                info.force ? 'iOS 版本必须更新' : '发现新版本',
                 textAlign: TextAlign.center,
                 style: AppText.display(23),
               ),
@@ -561,11 +426,7 @@ class AppUpdateDialog extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                isIOS
-                    ? '更新将跳转 App Store，请完成下载后重新打开 App。'
-                    : info.androidMode == AndroidUpdateMode.inApp
-                    ? '应用内下载完成后将打开系统安装程序，安装结束后 App 会自动重启。'
-                    : '将在浏览器中打开安装包下载页面，下载完成后请按系统提示安装。',
+                '更新将跳转 App Store，请完成下载后重新打开 App。',
                 textAlign: TextAlign.center,
                 style: AppText.body(10, color: AppColors.muted, height: 1.55),
               ),
@@ -597,47 +458,6 @@ class AppUpdateDialog extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _DownloadProgressDialog extends StatelessWidget {
-  const _DownloadProgressDialog({
-    required this.version,
-    required this.progress,
-  });
-
-  final String version;
-  final ValueListenable<double?> progress;
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppColors.paper,
-      title: Text('正在下载 $version', style: AppText.display(19)),
-      content: ValueListenableBuilder<double?>(
-        valueListenable: progress,
-        builder: (context, value, _) {
-          final percent = value == null ? null : (value * 100).round();
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              LinearProgressIndicator(
-                value: value,
-                minHeight: 7,
-                borderRadius: BorderRadius.circular(99),
-                backgroundColor: AppColors.paper3,
-                color: AppColors.brand,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                percent == null ? '正在连接下载服务器…' : '已完成 $percent%',
-                style: AppText.body(11, color: AppColors.muted),
-              ),
-            ],
-          );
-        },
       ),
     );
   }

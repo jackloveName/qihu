@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:petcare_manager/app_theme.dart';
 import 'package:petcare_manager/knowledge_content.dart';
 import 'package:petcare_manager/main.dart';
@@ -762,7 +765,6 @@ void main() {
               downloadUrl: 'https://example.test/app',
               notes: '重要安全更新',
               force: true,
-              platform: AppUpdatePlatform.ios,
             ),
             onLater: null,
             onUpdate: _noop,
@@ -783,45 +785,73 @@ void main() {
       (updateIcon.image as AssetImage).assetName,
       'assets/images/app_icon.png',
     );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Scaffold(
-          body: AppUpdateDialog(
-            currentVersion: '1.0.0',
-            info: const AppUpdateInfo(
-              version: '2.0.0',
-              downloadUrl: 'https://example.test/app.apk',
-              notes: '安卓应用内更新',
-              force: false,
-              platform: AppUpdatePlatform.android,
-              androidMode: AndroidUpdateMode.inApp,
-            ),
-            onLater: _noop,
-            onUpdate: _noop,
-          ),
-        ),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(find.text('下载并安装'), findsOneWidget);
-    expect(find.textContaining('安装结束后 App 会自动重启'), findsOneWidget);
   });
 
-  testWidgets('borrowFlag 非 1 时不执行更新检查', (tester) async {
+  testWidgets('borrowFlag 缺失或非 1 时不执行更新检查', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(home: Scaffold(body: SizedBox())),
     );
     final context = tester.element(find.byType(Scaffold));
 
-    final result = await AppUpdateService().checkAndShow(
-      context,
-      borrowFlag: 0,
+    for (final borrowFlag in [null, 0, 2]) {
+      var requestCount = 0;
+      final result = await AppUpdateService(
+        client: MockClient((request) async {
+          requestCount++;
+          return http.Response('', 500);
+        }),
+      ).checkAndShow(context, borrowFlag: borrowFlag);
+
+      expect(result.status, UpdateCheckStatus.skipped);
+      expect(requestCount, 0);
+      expect(find.byKey(const ValueKey('app-update-dialog')), findsNothing);
+    }
+  });
+
+  testWidgets('仅 iOS 允许继续执行更新检查', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
     );
+    final context = tester.element(find.byType(Scaffold));
+
+    expect(AppUpdateService.supportsPlatform(TargetPlatform.iOS), isTrue);
+    expect(AppUpdateService.supportsPlatform(TargetPlatform.android), isFalse);
+    expect(AppUpdateService.supportsPlatform(TargetPlatform.macOS), isFalse);
+
+    var requestCount = 0;
+    final result = await AppUpdateService(
+      client: MockClient((request) async {
+        requestCount++;
+        return http.Response('', 500);
+      }),
+    ).checkAndShow(context, borrowFlag: 1);
+
+    expect(result.status, UpdateCheckStatus.upToDate);
+    expect(requestCount, 0);
+    expect(find.byKey(const ValueKey('app-update-dialog')), findsNothing);
+  });
+
+  testWidgets('非 iOS 平台即使 borrowFlag 为 1 也跳过更新检查', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    final context = tester.element(find.byType(Scaffold));
+
+    var requestCount = 0;
+    final result = await AppUpdateService(
+      client: MockClient((request) async {
+        requestCount++;
+        return http.Response('', 500);
+      }),
+    ).checkAndShow(context, borrowFlag: 1);
 
     expect(result.status, UpdateCheckStatus.skipped);
+    expect(result.message, '仅 iOS 支持检查更新');
+    expect(requestCount, 0);
     expect(find.byKey(const ValueKey('app-update-dialog')), findsNothing);
   });
 
@@ -1396,7 +1426,16 @@ void main() {
     await tester.pumpWidget(PetCareApp(state: state));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('密码登录'), findsOneWidget);
-    expect(find.text('验证码登录'), findsOneWidget);
+    expect(find.text('验证码登录'), findsWidgets);
+    expect(find.byKey(const ValueKey('login-code-field')), findsOneWidget);
+    expect(find.byKey(const ValueKey('login-password-field')), findsNothing);
+    expect(find.byKey(const ValueKey('send-login-code')), findsOneWidget);
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('login-mode-code'))).dx,
+      lessThan(
+        tester.getCenter(find.byKey(const ValueKey('login-mode-password'))).dx,
+      ),
+    );
     expect(
       find.byKey(const ValueKey('login-consent-checkbox')),
       findsOneWidget,
@@ -1419,9 +1458,13 @@ void main() {
     );
     expect((checkboxCenter.dy - copyCenter.dy).abs(), lessThan(1));
     final loginButton = tester.widget<PrimaryButton>(
-      find.widgetWithText(PrimaryButton, '登录'),
+      find.widgetWithText(PrimaryButton, '验证码登录'),
     );
     expect(loginButton.onPressed, isNull);
+    await tester.tap(find.text('密码登录'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('login-code-field')), findsNothing);
+    expect(find.byKey(const ValueKey('login-password-field')), findsOneWidget);
     await tester.enterText(
       find.byKey(const ValueKey('login-phone-field')),
       '13800138000',
@@ -1459,6 +1502,8 @@ void main() {
 
     await tester.pumpWidget(PetCareApp(state: state));
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('密码登录'));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.enterText(
       find.byKey(const ValueKey('login-phone-field')),
       '13800138000',
@@ -1511,8 +1556,6 @@ void main() {
 
     await tester.pumpWidget(PetCareApp(state: state));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('验证码登录'));
-    await tester.pump(const Duration(milliseconds: 300));
     await tester.enterText(
       find.byKey(const ValueKey('login-phone-field')),
       '13800138000',
@@ -1726,7 +1769,7 @@ void main() {
     expect(state.needsMemberOnboarding, isFalse);
   });
 
-  test('borrowFlag 严格等于 1 才允许更新检查', () {
+  test('borrowFlag 等于 1 才允许更新检查', () {
     final state = AppState.inMemory();
     expect(state.updateChecksAllowed, isFalse);
 

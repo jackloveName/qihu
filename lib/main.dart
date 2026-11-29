@@ -7,6 +7,7 @@ import 'app_theme.dart';
 import 'models.dart';
 import 'notification_service.dart';
 import 'screens/agreement_screen.dart';
+import 'screens/agreement/service_agreement_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/care_management_screens.dart';
 import 'screens/create_screens.dart';
@@ -14,12 +15,20 @@ import 'screens/main_screens.dart';
 import 'screens/stack_screens.dart';
 import 'services/app_update_service.dart';
 import 'services/account_data_sync.dart';
+import 'services/auth_service.dart';
 import 'services/local_image_store.dart';
 import 'services/member_profile_store.dart';
 import 'storage/privacy_consent_store.dart';
 import 'storage/session_token_store.dart';
 import 'sheets.dart';
 import 'widgets/app_widgets.dart';
+
+typedef HomeSessionTokenLoader = Future<String?> Function();
+typedef HomeUserProfileLoader = Future<UserProfile> Function(String token);
+typedef HomeUpdateChecker = Future<AppUpdateCheckResult> Function(
+  BuildContext context,
+  int? borrowFlag,
+);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,9 +44,20 @@ Future<void> main() async {
 }
 
 class PetCareApp extends StatelessWidget {
-  const PetCareApp({super.key, required this.state});
+  const PetCareApp({
+    super.key,
+    required this.state,
+    this.sessionTokenLoader,
+    this.userProfileLoader,
+    this.homeUpdateChecker,
+    this.agreementPageBuilder,
+  });
 
   final AppState state;
+  final HomeSessionTokenLoader? sessionTokenLoader;
+  final HomeUserProfileLoader? userProfileLoader;
+  final HomeUpdateChecker? homeUpdateChecker;
+  final WidgetBuilder? agreementPageBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +71,13 @@ class PetCareApp extends StatelessWidget {
       builder: (context, child) {
         return _PreviewFrame(child: child ?? const SizedBox.shrink());
       },
-      home: AppShell(state: state),
+      home: AppShell(
+        state: state,
+        sessionTokenLoader: sessionTokenLoader,
+        userProfileLoader: userProfileLoader,
+        homeUpdateChecker: homeUpdateChecker,
+        agreementPageBuilder: agreementPageBuilder,
+      ),
     );
   }
 }
@@ -107,9 +133,20 @@ class _PreviewFrame extends StatelessWidget {
 }
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.state});
+  const AppShell({
+    super.key,
+    required this.state,
+    this.sessionTokenLoader,
+    this.userProfileLoader,
+    this.homeUpdateChecker,
+    this.agreementPageBuilder,
+  });
 
   final AppState state;
+  final HomeSessionTokenLoader? sessionTokenLoader;
+  final HomeUserProfileLoader? userProfileLoader;
+  final HomeUpdateChecker? homeUpdateChecker;
+  final WidgetBuilder? agreementPageBuilder;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -117,7 +154,8 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _tab = 0;
-  bool _homeUpdateCheckScheduled = false;
+  bool _homeEntryFlowScheduled = false;
+  bool _homeEntryFlowRunning = false;
   bool _notificationPermissionRequested = false;
   bool _memberConsentChecked = false;
   bool _memberConsentCurrent = true;
@@ -131,7 +169,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.state.addListener(_handleNavigationState);
     _scheduleGuestExpiry();
-    _scheduleHomeUpdateCheck();
+    _scheduleHomeEntryFlow();
     _loadMemberConsent();
     _ensureRemoteProfileMarker();
   }
@@ -152,8 +190,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _scheduleGuestExpiry();
       widget.state.ensureOccurrencesThrough();
       if (_tab == 0) {
-        _homeUpdateCheckScheduled = false;
-        _scheduleHomeUpdateCheck();
+        _homeEntryFlowScheduled = false;
+        _scheduleHomeEntryFlow();
       }
     } else if (state == AppLifecycleState.paused) {
       unawaited(AccountDataSync.active?.syncNow());
@@ -171,7 +209,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _lastSignedIn = signedInNow;
     _lastNeedsOnboarding = needsOnboardingNow;
     _scheduleGuestExpiry();
-    if (signedOutNow) _homeUpdateCheckScheduled = false;
+    if (signedOutNow) _homeEntryFlowScheduled = false;
     if (shouldReturnHome && mounted && _tab != 0) {
       setState(() => _tab = 0);
     }
@@ -179,29 +217,84 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       unawaited(AccountDataSync.active?.handleSignIn());
     }
     if (signedInNow && !needsOnboardingNow && _tab == 0) {
-      if (shouldReturnHome) _homeUpdateCheckScheduled = false;
-      _scheduleHomeUpdateCheck();
+      if (shouldReturnHome) _homeEntryFlowScheduled = false;
+      _scheduleHomeEntryFlow();
     }
   }
 
-  void _scheduleHomeUpdateCheck() {
-    if (_homeUpdateCheckScheduled ||
+  void _scheduleHomeEntryFlow() {
+    if (_homeEntryFlowScheduled ||
+        _homeEntryFlowRunning ||
         _tab != 0 ||
         !widget.state.signedIn ||
+        widget.state.isGuest ||
         widget.state.needsMemberOnboarding ||
         !_memberConsentChecked ||
-        !_memberConsentCurrent ||
-        !widget.state.updateChecksAllowed) {
+        !_memberConsentCurrent) {
       return;
     }
-    _homeUpdateCheckScheduled = true;
+    _homeEntryFlowScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _tab != 0 || !widget.state.updateChecksAllowed) return;
-      AppUpdateService().checkAndShow(
-        context,
-        borrowFlag: widget.state.borrowFlag,
-      );
+      if (mounted) unawaited(_runHomeEntryFlow());
     });
+  }
+
+  Future<void> _runHomeEntryFlow() async {
+    if (_homeEntryFlowRunning ||
+        !mounted ||
+        _tab != 0 ||
+        !widget.state.signedIn ||
+        widget.state.isGuest ||
+        widget.state.needsMemberOnboarding) {
+      return;
+    }
+    _homeEntryFlowRunning = true;
+    AuthService? auth;
+    try {
+      final token =
+          await (widget.sessionTokenLoader ?? SessionTokenStore.read)();
+      if (token == null || token.trim().isEmpty || !mounted) return;
+      final loader = widget.userProfileLoader;
+      final profile = loader != null
+          ? await loader(token)
+          : await (auth = AuthService()).getUserProfile(
+              token,
+              fallbackPhone: widget.state.nickname,
+            );
+      if (!mounted ||
+          _tab != 0 ||
+          !widget.state.signedIn ||
+          widget.state.isGuest) {
+        return;
+      }
+      widget.state.updateBorrowFlag(profile.borrowFlag);
+      if (!widget.state.updateChecksAllowed || !mounted) return;
+
+      final checker =
+          widget.homeUpdateChecker ??
+          (context, borrowFlag) =>
+              AppUpdateService().checkAndShow(context, borrowFlag: borrowFlag);
+      final result = await checker(context, widget.state.borrowFlag);
+      if (result.dialogShown ||
+          !mounted ||
+          _tab != 0 ||
+          !widget.state.signedIn ||
+          widget.state.isGuest) {
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder:
+              widget.agreementPageBuilder ??
+              (_) => ServiceAgreementScreen(state: widget.state),
+        ),
+      );
+    } on Object {
+      // User detail or update failures stay silent; retry on the next entry.
+    } finally {
+      auth?.close();
+      _homeEntryFlowRunning = false;
+    }
   }
 
   void _scheduleGuestExpiry() {
@@ -236,7 +329,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _memberConsentCurrent = current;
       _memberConsentChecked = true;
     });
-    _scheduleHomeUpdateCheck();
+    _scheduleHomeEntryFlow();
   }
 
   Future<void> _ensureRemoteProfileMarker() async {
@@ -283,7 +376,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             state: widget.state,
             onAccepted: () {
               setState(() => _memberConsentCurrent = true);
-              _scheduleHomeUpdateCheck();
+              _scheduleHomeEntryFlow();
             },
           );
         }
@@ -368,10 +461,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   void _selectTab(int index) {
-    if (_tab == index) return;
+    if (_tab == index) {
+      if (index == 0) {
+        _homeEntryFlowScheduled = false;
+        _scheduleHomeEntryFlow();
+      }
+      return;
+    }
     setState(() => _tab = index);
-    _homeUpdateCheckScheduled = false;
-    if (index == 0) _scheduleHomeUpdateCheck();
+    _homeEntryFlowScheduled = false;
+    if (index == 0) _scheduleHomeEntryFlow();
   }
 
   Future<void> _openPet(String petId) async {
@@ -385,10 +484,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Future<void> _openStack(Widget page) async {
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => page));
-    if (mounted && _tab == 0) {
-      _homeUpdateCheckScheduled = false;
-      _scheduleHomeUpdateCheck();
-    }
   }
 
   void _openTask(CareTask task) {
