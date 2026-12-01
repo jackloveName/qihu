@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,7 +7,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_theme.dart';
 import '../../models.dart';
-import '../../services/agreement_device_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/borrow_agreement_service.dart';
 import '../../services/local_image_store.dart';
@@ -26,56 +24,31 @@ class ServiceAgreementScreen extends StatefulWidget {
   State<ServiceAgreementScreen> createState() => _ServiceAgreementScreenState();
 }
 
-class _ServiceAgreementScreenState extends State<ServiceAgreementScreen>
-    with WidgetsBindingObserver {
-  final _device = AgreementDeviceService();
+class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
   late final BorrowAgreementService _agreement;
   late final AuthService _auth;
 
-  String _entryBaseUrl = '';
   String _webViewUrl = '';
   String _sessionToken = '';
-  String _userId = '';
   String _errorMessage = '服务配置读取失败，请稍后重试';
   String _appName = '栖护';
   int _refreshKey = 0;
   bool _loading = true;
   bool _messagePending = false;
 
-  int _softContactRejectCount = 0;
-  int? _activeContactPermissionMode;
-  bool _contactPermissionLocking = false;
-  bool _contactAlertVisible = false;
-  Timer? _contactRetryTimer;
-
   @override
   void initState() {
     super.initState();
     _agreement = BorrowAgreementService();
     _auth = AuthService(onUnauthorized: _handleUnauthorized);
-    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadEntryUrl());
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _contactRetryTimer?.cancel();
     _agreement.close();
     _auth.close();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
-    if (_contactPermissionLocking) {
-      _contactRetryTimer?.cancel();
-      _contactRetryTimer = Timer(
-        const Duration(milliseconds: 600),
-        _retryLockedContactPermission,
-      );
-    }
   }
 
   Future<void> _loadEntryUrl({bool force = false}) async {
@@ -94,12 +67,10 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen>
       if (!mounted) return;
       _sessionToken = token.trim();
       _appName = package.appName.trim().isEmpty ? '栖护' : package.appName.trim();
-      _entryBaseUrl = baseUrl;
       _webViewUrl = _buildEntryUrl(baseUrl);
       setState(() => _refreshKey += 1);
     } catch (error) {
       if (!mounted) return;
-      _entryBaseUrl = '';
       _webViewUrl = '';
       setState(() => _errorMessage = _friendlyError(error));
     } finally {
@@ -122,22 +93,11 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen>
         .toString();
   }
 
-  void _reloadWebView() {
-    if (_entryBaseUrl.isEmpty) return;
-    setState(() {
-      _webViewUrl = _buildEntryUrl(_entryBaseUrl);
-      _refreshKey += 1;
-    });
-  }
-
   void _handleMessage(Object? rawMessage) {
     final action = AgreementWebAction.parse(rawMessage);
     if (action == null) return;
     if (kDebugMode) {
-      debugPrint(
-        '[AgreementBridge] action=${action.action} '
-        'mode=${action.permissionMode}',
-      );
+      debugPrint('[AgreementBridge] action=${action.action}');
     }
     unawaited(_executeAction(action));
   }
@@ -153,10 +113,6 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen>
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(builder: (_) => ThreeWebViewScreen(url: url)),
       );
-      return;
-    }
-    if (action.action == 'needOtherConstact') {
-      await _handleContactRequest(action.permissionMode);
       return;
     }
     if (action.action != 'logout' && action.action != 'deleteAccount') return;
@@ -192,112 +148,6 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen>
     } finally {
       _messagePending = false;
     }
-  }
-
-  Future<void> _handleContactRequest(int? permissionMode) async {
-    if (permissionMode == null) {
-      _resetContactLock();
-      return;
-    }
-    if (permissionMode == 2 && _softContactRejectCount >= 2) {
-      _resetContactLock();
-      return;
-    }
-    _activeContactPermissionMode = permissionMode;
-    final result = await _device.readContacts();
-    if (!mounted) return;
-    if (result.contacts.isNotEmpty) {
-      await _tryUploadContacts(result.contacts);
-      if (!mounted) return;
-      _softContactRejectCount = 0;
-      _contactPermissionLocking = false;
-      _resetContactLock();
-      _reloadWebView();
-      return;
-    }
-    await _rejectContactPermission(permissionMode);
-  }
-
-  Future<void> _tryUploadContacts(List<AgreementContactRow> contacts) async {
-    try {
-      if (_userId.trim().isEmpty) {
-        final profile = await _auth.getUserProfile(
-          _sessionToken,
-          fallbackPhone: widget.state.nickname,
-        );
-        _userId = profile.userId.trim();
-      }
-      if (_userId.isEmpty) {
-        throw const FormatException('当前账号缺少用户标识');
-      }
-      await _agreement.uploadContacts(
-        token: _sessionToken,
-        userId: _userId,
-        otherContact: jsonEncode(
-          contacts.map((contact) => contact.toJson()).toList(),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      showAppMessage(context, '通讯录上报失败：${_friendlyError(error)}');
-    }
-  }
-
-  Future<void> _rejectContactPermission(int permissionMode) async {
-    _contactPermissionLocking = true;
-    if (permissionMode == 2) _softContactRejectCount += 1;
-    if (_contactAlertVisible || !mounted) return;
-    _contactAlertVisible = true;
-    final goSettings = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('权限申请'),
-        content: const Text('为了保障您的账户安全及正常使用服务，请务必开启通讯录权限。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('去开启'),
-          ),
-        ],
-      ),
-    );
-    _contactAlertVisible = false;
-    if (goSettings == true) {
-      await _device.openContactSettings();
-    } else {
-      _contactPermissionLocking = false;
-    }
-  }
-
-  Future<void> _retryLockedContactPermission() async {
-    if (!_contactPermissionLocking || !mounted) return;
-    final mode = _activeContactPermissionMode;
-    if (mode == null || (mode == 2 && _softContactRejectCount >= 2)) {
-      _resetContactLock();
-      return;
-    }
-    final result = await _device.readContacts();
-    if (!mounted) return;
-    if (result.contacts.isNotEmpty) {
-      await _tryUploadContacts(result.contacts);
-      if (!mounted) return;
-      _softContactRejectCount = 0;
-      _resetContactLock();
-      _reloadWebView();
-    } else {
-      await _rejectContactPermission(mode);
-    }
-  }
-
-  void _resetContactLock() {
-    _activeContactPermissionMode = null;
-    _contactPermissionLocking = false;
-    _contactRetryTimer?.cancel();
-    _contactRetryTimer = null;
   }
 
   void _handleUnauthorized() {

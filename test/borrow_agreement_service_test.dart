@@ -48,46 +48,7 @@ void main() {
     );
   });
 
-  test('通讯录使用完整接口路径、Token 和参考项目字段上传', () async {
-    http.Request? captured;
-    final service = BorrowAgreementService(
-      client: MockClient((request) async {
-        captured = request;
-        return http.Response(
-          jsonEncode({'code': '00000', 'data': true}),
-          200,
-          headers: {'content-type': 'application/json'},
-        );
-      }),
-    );
-    addTearDown(service.close);
-
-    await service.uploadContacts(
-      token: 'token-1',
-      userId: 'user-1',
-      otherContact: '[{"name":"张三","phone":"13800138000"}]',
-    );
-
-    expect(captured?.method, 'POST');
-    expect(captured?.url.path, '/mall-connect/kyc/set_other_contact');
-    expect(captured?.headers['Authorization'], 'token-1');
-    final body = jsonDecode(captured!.body) as Map;
-    expect(body['userId'], 'user-1');
-    expect(body['otherContact'], contains('13800138000'));
-  });
-
-  test('兼容 UniApp web-view 消息包装并解析权限模式', () {
-    final contact = AgreementWebAction.parse(
-      jsonEncode({
-        '__uniapp_bridge__': true,
-        'data': {
-          'data': {'action': 'needOtherConstact', 'needOtherConstact': '2'},
-        },
-      }),
-    );
-    expect(contact?.action, 'needOtherConstact');
-    expect(contact?.permissionMode, 2);
-
+  test('兼容 UniApp web-view 消息包装', () {
     final three = AgreementWebAction.parse(
       jsonEncode({
         'type': 'WEB_INVOKE_APPSERVICE',
