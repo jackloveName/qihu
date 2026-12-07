@@ -36,13 +36,11 @@ class AppUpdateCheckResult {
     required this.status,
     this.info,
     this.message = '',
-    this.dialogShown = false,
   });
 
   final UpdateCheckStatus status;
   final AppUpdateInfo? info;
   final String message;
-  final bool dialogShown;
 }
 
 class AppUpdateService {
@@ -160,7 +158,6 @@ class AppUpdateService {
       return AppUpdateCheckResult(
         status: UpdateCheckStatus.updateAvailable,
         info: update,
-        dialogShown: true,
       );
     } on Object catch (error) {
       if (kDebugMode) debugPrint('App update check failed: $error');

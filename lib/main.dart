@@ -7,7 +7,6 @@ import 'app_theme.dart';
 import 'models.dart';
 import 'notification_service.dart';
 import 'screens/agreement_screen.dart';
-import 'screens/agreement/service_agreement_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/care_management_screens.dart';
 import 'screens/create_screens.dart';
@@ -50,14 +49,12 @@ class PetCareApp extends StatelessWidget {
     this.sessionTokenLoader,
     this.userProfileLoader,
     this.homeUpdateChecker,
-    this.agreementPageBuilder,
   });
 
   final AppState state;
   final HomeSessionTokenLoader? sessionTokenLoader;
   final HomeUserProfileLoader? userProfileLoader;
   final HomeUpdateChecker? homeUpdateChecker;
-  final WidgetBuilder? agreementPageBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +73,6 @@ class PetCareApp extends StatelessWidget {
         sessionTokenLoader: sessionTokenLoader,
         userProfileLoader: userProfileLoader,
         homeUpdateChecker: homeUpdateChecker,
-        agreementPageBuilder: agreementPageBuilder,
       ),
     );
   }
@@ -139,14 +135,12 @@ class AppShell extends StatefulWidget {
     this.sessionTokenLoader,
     this.userProfileLoader,
     this.homeUpdateChecker,
-    this.agreementPageBuilder,
   });
 
   final AppState state;
   final HomeSessionTokenLoader? sessionTokenLoader;
   final HomeUserProfileLoader? userProfileLoader;
   final HomeUpdateChecker? homeUpdateChecker;
-  final WidgetBuilder? agreementPageBuilder;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -274,21 +268,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           widget.homeUpdateChecker ??
           (context, borrowFlag) =>
               AppUpdateService().checkAndShow(context, borrowFlag: borrowFlag);
-      final result = await checker(context, widget.state.borrowFlag);
-      if (result.dialogShown ||
-          !mounted ||
-          _tab != 0 ||
-          !widget.state.signedIn ||
-          widget.state.isGuest) {
-        return;
-      }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder:
-              widget.agreementPageBuilder ??
-              (_) => ServiceAgreementScreen(state: widget.state),
-        ),
-      );
+      await checker(context, widget.state.borrowFlag);
     } on Object {
       // User detail or update failures stay silent; retry on the next entry.
     } finally {
