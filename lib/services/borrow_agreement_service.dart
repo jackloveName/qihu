@@ -1,0 +1,167 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../config/app_config.dart';
+import 'api/api_client.dart';
+import 'api/config_api.dart';
+
+class BorrowAgreementService {
+  BorrowAgreementService({http.Client? client, ApiClient? apiClient})
+    : _api = apiClient ?? ApiClient(client: client) {
+    _config = ConfigApi(_api);
+  }
+
+  final ApiClient _api;
+  late final ConfigApi _config;
+
+  Future<String> fetchEntryUrl() async {
+    final response = await _config.readPublic(AppConfig.appBrand);
+    final config = _decodeConfig(response);
+    final url = config['h5DownloadUrl']?.toString().trim() ?? '';
+    if (!isSafeWebUrl(url)) {
+      throw const FormatException('服务入口暂未配置');
+    }
+    return url;
+  }
+
+  void close() => _api.close();
+
+  static Map<String, Object?> _decodeConfig(Object? value) {
+    var current = value;
+    for (var depth = 0; depth < 8; depth++) {
+      if (current is String) {
+        try {
+          current = jsonDecode(current);
+          continue;
+        } on FormatException {
+          break;
+        }
+      }
+      if (current is! Map) break;
+      final map = current.map((key, value) => MapEntry(key.toString(), value));
+      if (map.containsKey('h5DownloadUrl')) return map;
+      Object? next;
+      for (final key in const [
+        'data',
+        'config',
+        'paramValue',
+        'value',
+        'content',
+      ]) {
+        if (map[key] != null) {
+          next = map[key];
+          break;
+        }
+      }
+      if (next == null || identical(next, current)) break;
+      current = next;
+    }
+    return const {};
+  }
+}
+
+bool isSafeWebUrl(Object? value) {
+  final uri = Uri.tryParse(value?.toString().trim() ?? '');
+  return uri != null &&
+      (uri.scheme.toLowerCase() == 'http' ||
+          uri.scheme.toLowerCase() == 'https') &&
+      uri.host.isNotEmpty;
+}
+
+String normalizeThreeWebUrl(Object? value) {
+  final text = value?.toString().trim() ?? '';
+  if (text.isEmpty) return '';
+  final scheme = RegExp(r'^(https?):/*', caseSensitive: false).firstMatch(text);
+  if (scheme != null &&
+      !text.toLowerCase().startsWith('${scheme.group(1)!.toLowerCase()}://')) {
+    return '${scheme.group(1)!.toLowerCase()}://'
+        '${text.substring(scheme.end).replaceFirst(RegExp(r'^/+'), '')}';
+  }
+  if (RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]|$)').hasMatch(text)) {
+    return 'http://$text';
+  }
+  return text;
+}
+
+bool isExternalWebUrl(Object? value) {
+  final text = value?.toString() ?? '';
+  return RegExp(
+    r'apps\.apple\.com|open_external=true|\.(?:apk|plist)(?:$|[?#])',
+    caseSensitive: false,
+  ).hasMatch(text);
+}
+
+class AgreementWebAction {
+  const AgreementWebAction({required this.action, this.path = ''});
+
+  final String action;
+  final String path;
+
+  static AgreementWebAction? parse(Object? message) {
+    final payload = _unwrap(message);
+    if (payload is! Map) return null;
+    final map = payload.map((key, value) => MapEntry(key.toString(), value));
+    final action = map['action']?.toString().trim() ?? '';
+    if (action.isEmpty) return null;
+    final rawPath = map['path'] ?? map['url'] ?? map['target'];
+    return AgreementWebAction(action: action, path: _decodePath(rawPath));
+  }
+
+  static String _decodePath(Object? value) {
+    if (value is Map) {
+      return _decodePath(value['path'] ?? value['url'] ?? value['target']);
+    }
+    var path = value?.toString().trim() ?? '';
+    for (var index = 0; index < 2 && path.contains('%'); index++) {
+      try {
+        final decoded = Uri.decodeComponent(path);
+        if (decoded == path) break;
+        path = decoded.trim();
+      } on FormatException {
+        break;
+      }
+    }
+    return path;
+  }
+
+  static Object? _unwrap(Object? value) {
+    var current = value;
+    for (var depth = 0; depth < 8; depth++) {
+      if (current is String) {
+        try {
+          current = jsonDecode(current);
+          continue;
+        } on FormatException {
+          return null;
+        }
+      }
+      if (current is List) {
+        if (current.isEmpty) return null;
+        current = current.first;
+        continue;
+      }
+      if (current is! Map) return current;
+      final map = current.map((key, value) => MapEntry(key.toString(), value));
+      if (map['detail'] is Map && map['detail']['data'] != null) {
+        current = map['detail']['data'];
+        continue;
+      }
+      final arg = map['arg'];
+      if (arg is Map) {
+        current = arg['data'] ?? arg;
+        continue;
+      }
+      if (map['__uniapp_bridge__'] == true && map['data'] != null) {
+        current = map['data'];
+        continue;
+      }
+      if (map['data'] is Map || map['data'] is String) {
+        current = map['data'];
+        continue;
+      }
+      return map;
+    }
+    return null;
+  }
+}

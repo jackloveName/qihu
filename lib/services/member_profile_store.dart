@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'account_scope.dart';
 import 'api/api_client.dart';
 import 'api/config_api.dart';
 
@@ -25,15 +26,60 @@ class MemberProfileStore {
     _config = ConfigApi(_api);
   }
 
-  static const storageKey = 'QIHU_PROFILE_V1';
+  static const storageBaseKey = 'QIHU_PROFILE_V2';
+  static const legacyStorageKey = 'QIHU_PROFILE_V1';
   final ApiClient _api;
   late final ConfigApi _config;
 
-  Future<MemberProfileSnapshot?> read(String token) async {
+  static String storageKeyFor({
+    required String accountPhone,
+    required String accountUserId,
+  }) {
+    return AccountScope.storageKey(
+      storageBaseKey,
+      phone: accountPhone,
+      userId: accountUserId,
+    );
+  }
+
+  Future<MemberProfileSnapshot?> read(
+    String token, {
+    required String accountPhone,
+    required String accountUserId,
+  }) async {
     try {
-      final raw = await _config.readUser(storageKey, token);
-      final data = _extractMap(raw);
+      final scopedKey = storageKeyFor(
+        accountPhone: accountPhone,
+        accountUserId: accountUserId,
+      );
+      final raw = await _config.readUser(scopedKey, token);
+      var data = _extractMap(raw);
+      if (data == null && AccountScope.ownsLegacyData(accountPhone)) {
+        final legacyRaw = await _config.readUser(legacyStorageKey, token);
+        final legacyData = _extractMap(legacyRaw);
+        if (legacyData != null) {
+          data = {
+            ...legacyData,
+            'accountPhone': AccountScope.normalizePhone(accountPhone),
+            'accountUserId': AccountScope.normalizeUserId(accountUserId),
+          };
+          await _config.saveUser(
+            key: scopedKey,
+            value: data,
+            remark: '栖护会员资料（账号迁移）',
+            token: token,
+          );
+        }
+      }
       if (data == null) return null;
+      if (!AccountScope.sameAccount(
+        firstPhone: data['accountPhone']?.toString() ?? '',
+        firstUserId: data['accountUserId']?.toString() ?? '',
+        secondPhone: accountPhone,
+        secondUserId: accountUserId,
+      )) {
+        return null;
+      }
       final completedValue = data['completed'];
       final completed =
           completedValue == true || completedValue?.toString() == 'true';
@@ -56,11 +102,18 @@ class MemberProfileStore {
     required String nickname,
     required String city,
     required List<String> careTags,
+    required String accountPhone,
+    required String accountUserId,
   }) async {
     await _config.saveUser(
-      key: storageKey,
+      key: storageKeyFor(
+        accountPhone: accountPhone,
+        accountUserId: accountUserId,
+      ),
       value: {
         'completed': true,
+        'accountPhone': AccountScope.normalizePhone(accountPhone),
+        'accountUserId': AccountScope.normalizeUserId(accountUserId),
         'nickname': nickname,
         'city': city,
         'careTags': careTags,

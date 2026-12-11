@@ -2006,21 +2006,6 @@ class PrivacyScreen extends StatelessWidget {
                   ),
                 ),
               ),
-              MenuRow(
-                icon: Icons.delete_outline_rounded,
-                title: '删除账号与数据',
-                subtitle: '7 天撤销窗口',
-                tone: MenuTone.rose,
-                onTap: () => showAppSheet(
-                  context: context,
-                  child: DeleteDemoSheet(
-                    state: state,
-                    onReset: () {
-                      Navigator.popUntil(context, (route) => route.isFirst);
-                    },
-                  ),
-                ),
-              ),
             ],
           ),
           const SizedBox(height: 12),

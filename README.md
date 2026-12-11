@@ -12,7 +12,6 @@ flutter run -d ios
 
 ```bash
 flutter analyze
-flutter test
 flutter build ios --release --no-codesign
 ```
 
@@ -35,6 +34,8 @@ flutter build ios --release --no-codesign
 - iOS 最多安排 60 条待处理通知，并优先保留库存与健康复看提醒。
 - 会员资料引导只在首次登录时出现，后续登录直接进入首页。
 - 游客最多添加 3 只动物，数据保留 3 天；会员登录时会清空游客数据和图片。
+- 会员云端数据和资料按“手机号 + 用户 ID”隔离；切换会员账号会清空上一个账号的本地数据。
+- iOS 重装后使用卸载前残留的 Keychain 旧 Token 时，会在首次启动登录页前清除。
 
 ## 城市数据
 

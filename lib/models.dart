@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data/china_cities.dart';
+import 'services/account_scope.dart';
 
 class PetSpecies {
   const PetSpecies({
@@ -1527,7 +1528,14 @@ class AppState extends ChangeNotifier {
   String? avatarPath;
   String city = '上海';
   List<String> careTags = [];
+  String accountPhone = '';
+  String accountUserId = '';
   int? borrowFlag;
+
+  bool get hasAccountIdentity => accountIdentity.isNotEmpty;
+
+  String get accountIdentity =>
+      AccountScope.identity(phone: accountPhone, userId: accountUserId);
 
   int get petLimit => isGuest ? 3 : 999;
   bool get canAddPet => pets.length < petLimit;
@@ -1549,16 +1557,6 @@ class AppState extends ChangeNotifier {
     }
     state.ensureOccurrencesThrough();
     await state._persist();
-    return state;
-  }
-
-  factory AppState.inMemory({bool seed = true}) {
-    final state = AppState._(null);
-    if (seed) {
-      state._seed();
-      state.memberOnboardingCompleted = true;
-    }
-    state.ensureOccurrencesThrough();
     return state;
   }
 
@@ -2363,17 +2361,40 @@ class AppState extends ChangeNotifier {
     unawaited(_persist());
   }
 
-  void startMemberLogin({bool profileCompleted = false}) {
-    if (isGuest) {
-      _clearCareData();
+  void startMemberLogin({
+    required String accountPhone,
+    required String accountUserId,
+    bool profileCompleted = false,
+  }) {
+    final normalizedPhone = AccountScope.normalizePhone(accountPhone);
+    final normalizedUserId = AccountScope.normalizeUserId(accountUserId);
+    if (normalizedPhone.isEmpty || normalizedUserId.isEmpty) {
+      throw StateError('当前账号缺少手机号或用户标识');
+    }
+    final sameAccount =
+        !isGuest &&
+        AccountScope.sameAccount(
+          firstPhone: this.accountPhone,
+          firstUserId: this.accountUserId,
+          secondPhone: normalizedPhone,
+          secondUserId: normalizedUserId,
+        );
+    final adoptsLegacyLocalData =
+        !isGuest &&
+        !hasAccountIdentity &&
+        AccountScope.ownsLegacyData(normalizedPhone);
+    final keepsCurrentData = sameAccount || adoptsLegacyLocalData;
+    if (!keepsCurrentData) {
+      _clearUserData();
       _seedReferenceData();
       notifications = true;
       hapticFeedback = true;
     }
-    if (profileCompleted) {
-      memberOnboardingCompleted = true;
-      onboardingCompleted = true;
-    }
+    this.accountPhone = normalizedPhone;
+    this.accountUserId = normalizedUserId;
+    memberOnboardingCompleted =
+        profileCompleted || (keepsCurrentData && memberOnboardingCompleted);
+    onboardingCompleted = memberOnboardingCompleted;
     signedIn = true;
     isGuest = false;
     guestExpiresAt = null;
@@ -2384,6 +2405,8 @@ class AppState extends ChangeNotifier {
 
   void enterGuestMode() {
     _clearUserData();
+    accountPhone = '';
+    accountUserId = '';
     notifications = true;
     hapticFeedback = true;
     nickname = '游客';
@@ -2423,6 +2446,8 @@ class AppState extends ChangeNotifier {
 
   void deleteLocalAccount() {
     _clearUserData();
+    accountPhone = '';
+    accountUserId = '';
     notifications = true;
     hapticFeedback = true;
     signedIn = false;
@@ -2431,24 +2456,6 @@ class AppState extends ChangeNotifier {
     memberOnboardingCompleted = false;
     guestExpiresAt = null;
     borrowFlag = null;
-    notifyListeners();
-    unawaited(_persist());
-  }
-
-  void resetDemo() {
-    pets.clear();
-    speciesTemplates.clear();
-    hiddenSpeciesTemplateIds.clear();
-    rooms.clear();
-    foodSupplies.clear();
-    taskDefinitions.clear();
-    tasks.clear();
-    handoffGrants.clear();
-    _seed();
-    borrowFlag = null;
-    memberOnboardingCompleted = true;
-    onboardingCompleted = true;
-    ensureOccurrencesThrough();
     notifyListeners();
     unawaited(_persist());
   }
@@ -2472,13 +2479,6 @@ class AppState extends ChangeNotifier {
     handoffGrants.clear();
   }
 
-  void _seed() {
-    _seedReferenceData();
-    pets.addAll(seedPets());
-    foodSupplies.addAll(seedFoodSupplies());
-    taskDefinitions.addAll(seedTaskDefinitions());
-  }
-
   void _seedReferenceData() {
     if (speciesTemplates.isEmpty) {
       speciesTemplates.addAll(
@@ -2490,11 +2490,36 @@ class AppState extends ChangeNotifier {
     if (rooms.isEmpty) rooms.addAll(seedRooms());
   }
 
-  bool _restore(String? raw) {
+  bool _restore(
+    String? raw, {
+    String? expectedAccountPhone,
+    String? expectedAccountUserId,
+    bool allowLegacyUnscoped = false,
+  }) {
     if (raw == null || raw.isEmpty) return false;
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       if ((data['schemaVersion'] as int? ?? 0) < 1) return false;
+      final restoredAccountPhone =
+          data['accountPhone']?.toString().trim() ?? '';
+      final restoredAccountUserId =
+          data['accountUserId']?.toString().trim() ?? '';
+      if (expectedAccountPhone != null) {
+        final hasStoredIdentity = AccountScope.identity(
+          phone: restoredAccountPhone,
+          userId: restoredAccountUserId,
+        ).isNotEmpty;
+        if (hasStoredIdentity
+            ? !AccountScope.sameAccount(
+                firstPhone: restoredAccountPhone,
+                firstUserId: restoredAccountUserId,
+                secondPhone: expectedAccountPhone,
+                secondUserId: expectedAccountUserId ?? '',
+              )
+            : !allowLegacyUnscoped) {
+          return false;
+        }
+      }
       hiddenSpeciesTemplateIds
         ..clear()
         ..addAll(
@@ -2592,7 +2617,12 @@ class AppState extends ChangeNotifier {
           .where(careTagOptions.contains)
           .toSet()
           .toList();
+      accountPhone = AccountScope.normalizePhone(restoredAccountPhone);
+      accountUserId = AccountScope.normalizeUserId(restoredAccountUserId);
       borrowFlag = int.tryParse(data['borrowFlag']?.toString() ?? '');
+      if (signedIn && !isGuest && !hasAccountIdentity) {
+        signedIn = false;
+      }
       return true;
     } on FormatException {
       return false;
@@ -2681,9 +2711,26 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<bool> restoreCloudSnapshot(Object? value) async {
+  Future<bool> restoreCloudSnapshot(
+    Object? value, {
+    required String expectedAccountPhone,
+    required String expectedAccountUserId,
+    bool allowLegacyUnscoped = false,
+  }) async {
     final raw = _extractSnapshotJson(value);
-    if (raw == null || !_restore(raw)) return false;
+    if (raw == null ||
+        !_restore(
+          raw,
+          expectedAccountPhone: expectedAccountPhone,
+          expectedAccountUserId: expectedAccountUserId,
+          allowLegacyUnscoped: allowLegacyUnscoped,
+        )) {
+      return false;
+    }
+    if (!hasAccountIdentity) {
+      accountPhone = AccountScope.normalizePhone(expectedAccountPhone);
+      accountUserId = AccountScope.normalizeUserId(expectedAccountUserId);
+    }
     signedIn = true;
     isGuest = false;
     guestExpiresAt = null;
@@ -2759,6 +2806,8 @@ class AppState extends ChangeNotifier {
       'avatarPath': avatarPath,
       'city': city,
       'careTags': careTags,
+      'accountPhone': accountPhone,
+      'accountUserId': accountUserId,
       'borrowFlag': borrowFlag,
     };
   }
@@ -2874,102 +2923,6 @@ IconData _iconFromJson(Map<String, dynamic> json) {
   return Icons.visibility_outlined;
 }
 
-List<PetProfile> seedPets() {
-  final now = DateTime.now();
-  return [
-    PetProfile(
-      id: 'mochi',
-      name: '糯米',
-      species: PetSpecies.gecko,
-      status: '状态良好',
-      environment: '雨林躲避箱',
-      age: '1 岁 4 个月',
-      temperature: '29.2°C',
-      humidity: '58%',
-      weight: '62 g',
-      roomId: 'room-reptile',
-      gender: '雄性',
-      birthday: DateTime(now.year - 1, now.month - 4, now.day),
-      startedAt: now.subtract(const Duration(days: 240)),
-      logs: [
-        JournalEntry(
-          title: '进食完成',
-          description: '吃下 3 只活饵，状态活跃。',
-          time: '今天 08:42',
-          icon: Icons.ramen_dining_outlined,
-          occurredAt: DateTime(now.year, now.month, now.day, 8, 42),
-        ),
-        JournalEntry(
-          title: '完成蜕皮',
-          description: '脚趾与尾部蜕皮完整，未发现残留。',
-          time: '3 天前',
-          icon: Icons.auto_awesome_outlined,
-          occurredAt: now.subtract(const Duration(days: 3)),
-        ),
-        JournalEntry(
-          title: '体重记录',
-          description: '本月体重从 58 g 增至 62 g。',
-          time: '6 天前',
-          icon: Icons.monitor_weight_outlined,
-          occurredAt: now.subtract(const Duration(days: 6)),
-        ),
-      ],
-      weights: const [54, 56, 57, 58, 59, 62],
-    ),
-    PetProfile(
-      id: 'lulu',
-      name: '露露',
-      species: PetSpecies.cockatiel,
-      status: '需要通风',
-      environment: '客厅鸟笼',
-      age: '2 岁 1 个月',
-      temperature: '24.6°C',
-      humidity: '46%',
-      weight: '88 g',
-      roomId: 'room-living',
-      gender: '雌性',
-      birthday: DateTime(now.year - 2, now.month - 1, now.day),
-      startedAt: now.subtract(const Duration(days: 210)),
-      warning: true,
-      logs: [
-        JournalEntry(
-          title: '羽毛检查',
-          description: '羽毛状态正常，活动量稳定。',
-          time: '今天 09:10',
-          icon: Icons.eco_outlined,
-          occurredAt: DateTime(now.year, now.month, now.day, 9, 10),
-        ),
-      ],
-      weights: const [86, 86, 87, 87, 88, 88],
-    ),
-    PetProfile(
-      id: 'blue',
-      name: '小蓝',
-      species: PetSpecies.betta,
-      status: '状态良好',
-      environment: '15 L 草缸',
-      age: '8 个月',
-      temperature: '26.1°C',
-      humidity: '—',
-      weight: '3.2 g',
-      roomId: 'room-aquatic',
-      gender: '雄性',
-      birthday: now.subtract(const Duration(days: 240)),
-      startedAt: now.subtract(const Duration(days: 150)),
-      logs: [
-        JournalEntry(
-          title: '换水记录',
-          description: '更换 25% 水量，水质清澈。',
-          time: '昨天 19:20',
-          icon: Icons.water_drop_outlined,
-          occurredAt: now.subtract(const Duration(days: 1)),
-        ),
-      ],
-      weights: const [2.4, 2.6, 2.8, 3.0, 3.1, 3.2],
-    ),
-  ];
-}
-
 List<PetRoom> seedRooms() {
   return [
     PetRoom(
@@ -2992,95 +2945,6 @@ List<PetRoom> seedRooms() {
       type: '水族空间',
       notes: '鱼缸、过滤与备用电源集中区域。',
       icon: Icons.water_drop_outlined,
-    ),
-  ];
-}
-
-List<FoodSupply> seedFoodSupplies() {
-  final now = DateTime.now();
-  return [
-    FoodSupply(
-      id: 'food-mochi',
-      petId: 'mochi',
-      name: '活饵',
-      unit: '只',
-      remainingAmount: 18,
-      mealsPerDay: 2,
-      amountPerMeal: 2,
-      lowStockDays: 3,
-      updatedAt: now,
-    ),
-    FoodSupply(
-      id: 'food-lulu',
-      petId: 'lulu',
-      name: '滋养丸',
-      unit: 'g',
-      remainingAmount: 82,
-      mealsPerDay: 2,
-      amountPerMeal: 6,
-      lowStockDays: 3,
-      updatedAt: now,
-    ),
-    FoodSupply(
-      id: 'food-blue',
-      petId: 'blue',
-      name: '斗鱼颗粒',
-      unit: 'g',
-      remainingAmount: 12,
-      mealsPerDay: 2,
-      amountPerMeal: 0.25,
-      lowStockDays: 5,
-      updatedAt: now,
-    ),
-  ];
-}
-
-List<CareTaskDefinition> seedTaskDefinitions() {
-  return [
-    CareTaskDefinition(
-      id: 'definition-environment',
-      petId: 'mochi',
-      title: '检查温湿度',
-      subtitle: '记录加热垫与躲避穴温度',
-      type: '环境',
-      defaultTime: '08:30',
-      priority: TaskPriority.must,
-    ),
-    CareTaskDefinition(
-      id: 'definition-water',
-      petId: 'lulu',
-      title: '更换饮水',
-      subtitle: '清洗水杯并补充室温水',
-      type: '喂食',
-      defaultTime: '10:00',
-      priority: TaskPriority.must,
-    ),
-    CareTaskDefinition(
-      id: 'definition-aquarium',
-      petId: 'blue',
-      title: '检查水面与滤材',
-      subtitle: '确认无浮油与异常泡沫',
-      type: '水族',
-      defaultTime: '12:30',
-      priority: TaskPriority.suggested,
-    ),
-    CareTaskDefinition(
-      id: 'definition-calcium',
-      petId: 'mochi',
-      title: '补充钙粉',
-      subtitle: '与下次喂食一同进行',
-      type: '喂食',
-      defaultTime: '18:00',
-      priority: TaskPriority.suggested,
-    ),
-    CareTaskDefinition(
-      id: 'definition-weight',
-      petId: 'lulu',
-      title: '称重记录',
-      subtitle: '每周一次，保持同一时间',
-      type: '健康',
-      defaultTime: '20:00',
-      priority: TaskPriority.suggested,
     ),
   ];
 }

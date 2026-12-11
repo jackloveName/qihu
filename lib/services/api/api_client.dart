@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -82,6 +83,27 @@ class ApiClient {
       timeout: timeout,
       silent: silent,
     );
+  }
+
+  Future<void> putExternal(
+    String url, {
+    required Uint8List bytes,
+    required String contentType,
+  }) async {
+    final response = await _send(
+      () => _client.put(
+        Uri.parse(url),
+        headers: {'Content-Type': contentType},
+        body: bytes,
+      ),
+      ApiSettings.configTimeout,
+    );
+    if (response.statusCode >= 400) {
+      throw ApiException(
+        '图片上传失败（${response.statusCode}）',
+        code: '${response.statusCode}',
+      );
+    }
   }
 
   void close() => _client.close();

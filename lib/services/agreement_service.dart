@@ -1,7 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/app_config.dart';
@@ -24,9 +22,6 @@ class AgreementService {
   late final ConfigApi _config;
 
   Future<String> fetch(String key, {bool forceRefresh = false}) async {
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      throw const FormatException('测试环境跳过远程协议');
-    }
     final cached = _cache[key];
     if (!forceRefresh &&
         cached != null &&
@@ -54,35 +49,6 @@ class AgreementService {
   }
 
   void close() => _api.close();
-
-  @visibleForTesting
-  static String parseResponseBody(
-    String raw, {
-    String? operatorName,
-    String? contactEmail,
-  }) {
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map) throw const FormatException('协议响应格式错误');
-    final body = decoded.map((key, value) => MapEntry(key.toString(), value));
-    final code = body['code']?.toString();
-    if (code != null && code != '00000' && code != '200') {
-      throw ApiException(body['msg']?.toString() ?? '协议内容读取失败');
-    }
-    final text = _extractText(body['data'] ?? body).trim();
-    if (text.isEmpty) throw const FormatException('协议内容为空');
-    final identity = AppConfig.agreementIdentity;
-    return _withIdentity(
-      _htmlToPlainText(
-        _applyOperator(
-          text,
-          operatorName: operatorName ?? identity.operatorName,
-          contactEmail: contactEmail ?? identity.contactEmail,
-        ),
-      ),
-      operatorName: operatorName ?? identity.operatorName,
-      contactEmail: contactEmail ?? identity.contactEmail,
-    );
-  }
 
   static String _withIdentity(
     String content, {

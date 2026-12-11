@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -36,11 +35,13 @@ class AppUpdateCheckResult {
     required this.status,
     this.info,
     this.message = '',
+    this.dialogShown = false,
   });
 
   final UpdateCheckStatus status;
   final AppUpdateInfo? info;
   final String message;
+  final bool dialogShown;
 }
 
 class AppUpdateService {
@@ -53,8 +54,7 @@ class AppUpdateService {
   final ApiClient _api;
   late final ConfigApi _config;
 
-  @visibleForTesting
-  static bool supportsPlatform(TargetPlatform platform) {
+  static bool _supportsPlatform(TargetPlatform platform) {
     return platform == TargetPlatform.iOS;
   }
 
@@ -73,28 +73,18 @@ class AppUpdateService {
         message: '当前账号未开放更新检查',
       );
     }
-    if (!supportsPlatform(defaultTargetPlatform)) {
+    if (!_supportsPlatform(defaultTargetPlatform)) {
       _api.close();
       return const AppUpdateCheckResult(
         status: UpdateCheckStatus.skipped,
         message: '仅 iOS 支持检查更新',
       );
     }
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      if (manual && context.mounted) {
-        showAppMessage(context, '测试环境不执行远程更新检查');
-      }
-      _api.close();
-      return const AppUpdateCheckResult(
-        status: UpdateCheckStatus.upToDate,
-        message: '当前已是最新版本',
-      );
-    }
     try {
       final raw = await _config.readPublic(ApiSettings.appBrand);
       final config = _configMap(raw);
       final package = await PackageInfo.fromPlatform();
-      final update = parseUpdateInfo(config, currentVersion: package.version);
+      final update = _parseUpdateInfo(config, currentVersion: package.version);
       if (update == null) {
         if (manual && context.mounted) showAppMessage(context, '当前已是最新版本');
         return const AppUpdateCheckResult(
@@ -133,7 +123,7 @@ class AppUpdateService {
         barrierColor: const Color(0x990D1512),
         builder: (dialogContext) => PopScope(
           canPop: canDismiss,
-          child: AppUpdateDialog(
+          child: _AppUpdateDialog(
             currentVersion: package.version,
             info: update,
             onLater: canDismiss
@@ -158,6 +148,7 @@ class AppUpdateService {
       return AppUpdateCheckResult(
         status: UpdateCheckStatus.updateAvailable,
         info: update,
+        dialogShown: true,
       );
     } on Object catch (error) {
       if (kDebugMode) debugPrint('App update check failed: $error');
@@ -186,8 +177,7 @@ class AppUpdateService {
     }
   }
 
-  @visibleForTesting
-  static AppUpdateInfo? parseUpdateInfo(
+  static AppUpdateInfo? _parseUpdateInfo(
     Map<String, Object?> config, {
     required String currentVersion,
   }) {
@@ -201,7 +191,9 @@ class AppUpdateService {
         '';
     if (latest.isEmpty) return null;
     final type = int.tryParse(_text(config['iosUpdateType']) ?? '1');
-    if (type == 0 || compareVersions(latest, currentVersion) <= 0) return null;
+    if (type == 0 || _compareVersions(latest, currentVersion) <= 0) {
+      return null;
+    }
     final url =
         _text(config['iosAppDownloadUrl']) ??
         _text(config['h5DownloadUrl']) ??
@@ -227,8 +219,7 @@ class AppUpdateService {
     );
   }
 
-  @visibleForTesting
-  static int compareVersions(String first, String second) {
+  static int _compareVersions(String first, String second) {
     List<int> parts(String value) {
       return value
           .trim()
@@ -300,9 +291,8 @@ class AppUpdateService {
   }
 }
 
-@visibleForTesting
-class AppUpdateDialog extends StatelessWidget {
-  const AppUpdateDialog({
+class _AppUpdateDialog extends StatelessWidget {
+  const _AppUpdateDialog({
     required this.currentVersion,
     required this.info,
     required this.onLater,

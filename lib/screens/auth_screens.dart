@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +10,7 @@ import '../data/china_cities.dart';
 import '../models.dart';
 import '../services/agreement_page_launcher.dart';
 import '../services/agreement_service.dart';
+import '../services/account_scope.dart';
 import '../services/auth_service.dart';
 import '../services/local_image_store.dart';
 import '../services/member_profile_store.dart';
@@ -23,266 +22,6 @@ import '../widgets/app_widgets.dart';
 import '../widgets/city_picker_sheet.dart';
 
 enum _LoginMode { password, code }
-
-class LegacyLocalLoginScreen extends StatefulWidget {
-  const LegacyLocalLoginScreen({super.key, required this.state});
-
-  final AppState state;
-
-  @override
-  State<LegacyLocalLoginScreen> createState() => _LegacyLocalLoginScreenState();
-}
-
-class _LegacyLocalLoginScreenState extends State<LegacyLocalLoginScreen> {
-  final _phoneController = TextEditingController();
-  final _passwordController = TextEditingController();
-  final _codeController = TextEditingController();
-  final _random = Random.secure();
-  _LoginMode _mode = _LoginMode.code;
-  bool _obscurePassword = true;
-  int _countdown = 0;
-  String? _localCode;
-  Timer? _countdownTimer;
-
-  @override
-  void dispose() {
-    _countdownTimer?.cancel();
-    _phoneController.dispose();
-    _passwordController.dispose();
-    _codeController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.canvas,
-      body: AppBackground(
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 390),
-                child: Column(
-                  children: [
-                    SizedBox(
-                      width: 82,
-                      height: 82,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(26),
-                        child: Image.asset(
-                          'assets/images/app_icon.png',
-                          fit: BoxFit.cover,
-                          semanticLabel: '栖护 App 图标',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    Text('欢迎来到栖护', style: AppText.display(30)),
-                    const SizedBox(height: 9),
-                    Text(
-                      '把每一次喂养、观察和陪伴都妥善记录下来。',
-                      textAlign: TextAlign.center,
-                      style: AppText.body(
-                        12.5,
-                        color: AppColors.muted,
-                        height: 1.7,
-                      ),
-                    ),
-                    const SizedBox(height: 28),
-                    SegmentedButton<_LoginMode>(
-                      segments: const [
-                        ButtonSegment(
-                          value: _LoginMode.code,
-                          label: Text('验证码登录'),
-                        ),
-                        ButtonSegment(
-                          value: _LoginMode.password,
-                          label: Text('密码登录'),
-                        ),
-                      ],
-                      selected: {_mode},
-                      showSelectedIcon: false,
-                      onSelectionChanged: (selection) {
-                        setState(() => _mode = selection.first);
-                      },
-                    ),
-                    const SizedBox(height: 18),
-                    FormSection(
-                      label: '手机号',
-                      child: TextField(
-                        key: const ValueKey('login-phone-field'),
-                        controller: _phoneController,
-                        keyboardType: TextInputType.phone,
-                        textInputAction: TextInputAction.next,
-                        autofillHints: const [AutofillHints.telephoneNumber],
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(11),
-                        ],
-                        style: AppText.number(15),
-                        decoration: const InputDecoration(hintText: '请输入手机号'),
-                      ),
-                    ),
-                    if (_mode == _LoginMode.password)
-                      FormSection(
-                        label: '密码',
-                        child: TextField(
-                          key: const ValueKey('login-password-field'),
-                          controller: _passwordController,
-                          obscureText: _obscurePassword,
-                          textInputAction: TextInputAction.done,
-                          autofillHints: const [AutofillHints.password],
-                          onSubmitted: (_) => _loginWithPassword(context),
-                          style: AppText.body(14),
-                          decoration: InputDecoration(
-                            hintText: '请输入登录密码',
-                            suffixIcon: IconButton(
-                              onPressed: () => setState(
-                                () => _obscurePassword = !_obscurePassword,
-                              ),
-                              icon: Icon(
-                                _obscurePassword
-                                    ? Icons.visibility_off_outlined
-                                    : Icons.visibility_outlined,
-                                size: 19,
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
-                    else
-                      FormSection(
-                        label: '验证码',
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                key: const ValueKey('login-code-field'),
-                                controller: _codeController,
-                                keyboardType: TextInputType.number,
-                                textInputAction: TextInputAction.done,
-                                autofillHints: const [
-                                  AutofillHints.oneTimeCode,
-                                ],
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                  LengthLimitingTextInputFormatter(6),
-                                ],
-                                onSubmitted: (_) => _loginWithCode(context),
-                                style: AppText.number(15),
-                                decoration: const InputDecoration(
-                                  hintText: '6 位验证码',
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            SizedBox(
-                              height: 48,
-                              child: OutlinedButton(
-                                key: const ValueKey('send-login-code'),
-                                onPressed: _countdown > 0
-                                    ? null
-                                    : () => _sendCode(context),
-                                child: Text(
-                                  _countdown > 0 ? '${_countdown}s' : '获取验证码',
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    const SizedBox(height: 6),
-                    PrimaryButton(
-                      label: _mode == _LoginMode.password ? '登录' : '验证码登录',
-                      onPressed: _mode == _LoginMode.password
-                          ? () => _loginWithPassword(context)
-                          : () => _loginWithCode(context),
-                    ),
-                    const SizedBox(height: 11),
-                    PrimaryButton(
-                      label: '游客模式',
-                      ghost: true,
-                      onPressed: widget.state.enterGuestMode,
-                    ),
-                    const SizedBox(height: 13),
-                    Text(
-                      '游客模式最多添加 3 只宠物，登录后可继续添加。',
-                      textAlign: TextAlign.center,
-                      style: AppText.body(
-                        10.5,
-                        color: AppColors.faint,
-                        height: 1.6,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _loginWithPassword(BuildContext context) {
-    if (!_validPhone(context)) return;
-    if (_passwordController.text.trim().length < 6) {
-      showAppMessage(context, '请输入至少 6 位密码');
-      return;
-    }
-    _completeLogin();
-  }
-
-  void _loginWithCode(BuildContext context) {
-    if (!_validPhone(context)) return;
-    final code = _codeController.text.trim();
-    if (_localCode == null) {
-      showAppMessage(context, '请先获取验证码');
-      return;
-    }
-    if (code.length != 6 || code != _localCode) {
-      showAppMessage(context, '验证码不正确');
-      return;
-    }
-    _completeLogin();
-  }
-
-  bool _validPhone(BuildContext context) {
-    final phone = _phoneController.text.trim();
-    if (!RegExp(r'^1[3-9]\d{9}$').hasMatch(phone)) {
-      showAppMessage(context, '请输入有效的手机号');
-      return false;
-    }
-    return true;
-  }
-
-  Future<void> _sendCode(BuildContext context) async {
-    if (!_validPhone(context)) return;
-    final code = (100000 + _random.nextInt(900000)).toString();
-    setState(() => _localCode = code);
-    showAppMessage(context, '验证码已发送，本地演示验证码：$code');
-    _countdownTimer?.cancel();
-    setState(() => _countdown = 60);
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      setState(() {
-        _countdown--;
-        if (_countdown <= 0) timer.cancel();
-      });
-    });
-  }
-
-  void _completeLogin() {
-    _countdownTimer?.cancel();
-    widget.state.startMemberLogin();
-  }
-}
 
 class LocalLoginScreen extends StatefulWidget {
   const LocalLoginScreen({super.key, required this.state});
@@ -298,14 +37,12 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
   final _passwordController = TextEditingController();
   final _codeController = TextEditingController();
   final _authService = AuthService();
-  final _random = Random.secure();
   _LoginMode _mode = _LoginMode.code;
   bool _obscurePassword = true;
   bool _acceptedTerms = false;
   bool _submitting = false;
   bool _sendingCode = false;
   int _countdown = 0;
-  String? _localCode;
   Timer? _countdownTimer;
 
   @override
@@ -600,29 +337,6 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
     );
   }
 
-  void _loginWithPassword(BuildContext context) {
-    if (!_validPhone(context)) return;
-    if (_passwordController.text.trim().length < 6) {
-      showAppMessage(context, '请输入至少 6 位密码');
-      return;
-    }
-    unawaited(_completeLogin());
-  }
-
-  void _loginWithCode(BuildContext context) {
-    if (!_validPhone(context)) return;
-    final code = _codeController.text.trim();
-    if (_localCode == null) {
-      showAppMessage(context, '请先获取验证码');
-      return;
-    }
-    if (code.length != 6 || code != _localCode) {
-      showAppMessage(context, '验证码不正确');
-      return;
-    }
-    unawaited(_completeLogin());
-  }
-
   bool _validPhone(BuildContext context) {
     final phone = _phoneController.text.trim();
     if (!RegExp(r'^1[3-9]\d{9}$').hasMatch(phone)) {
@@ -632,32 +346,29 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
     return true;
   }
 
-  Future<void> _sendCode(BuildContext context) async {
-    if (!_validPhone(context)) return;
-    final code = (100000 + _random.nextInt(900000)).toString();
-    setState(() => _localCode = code);
-    showAppMessage(context, '验证码已发送，本地演示验证码：$code');
+  Future<void> _completeLogin({
+    required String accountPhone,
+    required String accountUserId,
+    bool profileCompleted = false,
+  }) async {
     _countdownTimer?.cancel();
-    setState(() => _countdown = 60);
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      setState(() {
-        _countdown--;
-        if (_countdown <= 0) timer.cancel();
-      });
-    });
-  }
-
-  Future<void> _completeLogin({bool profileCompleted = false}) async {
-    _countdownTimer?.cancel();
-    if (widget.state.isGuest) {
+    final sameAccount =
+        !widget.state.isGuest &&
+        AccountScope.sameAccount(
+          firstPhone: widget.state.accountPhone,
+          firstUserId: widget.state.accountUserId,
+          secondPhone: accountPhone,
+          secondUserId: accountUserId,
+        );
+    if (!sameAccount) {
       await LocalImageStore.deleteAll();
     }
     unawaited(PrivacyConsentStore.accept());
-    widget.state.startMemberLogin(profileCompleted: profileCompleted);
+    widget.state.startMemberLogin(
+      accountPhone: accountPhone,
+      accountUserId: accountUserId,
+      profileCompleted: profileCompleted,
+    );
   }
 
   void _enterGuestMode() {
@@ -667,10 +378,6 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
 
   Future<void> _sendRemoteCode(BuildContext context) async {
     if (!_validPhone(context)) return;
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      await _sendCode(context);
-      return;
-    }
     setState(() => _sendingCode = true);
     try {
       await _authService.sendLoginCode(_phoneController.text.trim());
@@ -691,10 +398,6 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
 
   Future<void> _submitPassword(BuildContext context) async {
     if (!_acceptedTerms || _submitting) return;
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      _loginWithPassword(context);
-      return;
-    }
     if (!_validPhone(context)) return;
     if (_passwordController.text.trim().length < 6) {
       showAppMessage(context, '请输入至少 6 位密码');
@@ -711,10 +414,6 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
 
   Future<void> _submitCode(BuildContext context) async {
     if (!_acceptedTerms || _submitting) return;
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      _loginWithCode(context);
-      return;
-    }
     if (!_validPhone(context)) return;
     final code = _codeController.text.trim();
     if (!RegExp(r'^\d{6}$').hasMatch(code)) {
@@ -741,14 +440,29 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
         session.token,
         fallbackPhone: session.phone,
       );
+      final accountPhone = AccountScope.normalizePhone(session.phone);
+      final accountUserId = AccountScope.normalizeUserId(profile.userId);
+      if (accountPhone.isEmpty || accountUserId.isEmpty) {
+        throw const FormatException('账号缺少手机号或用户标识，请重新登录');
+      }
       final profileStore = MemberProfileStore();
       MemberProfileSnapshot? savedProfile;
       try {
-        savedProfile = await profileStore.read(session.token);
+        savedProfile = await profileStore.read(
+          session.token,
+          accountPhone: accountPhone,
+          accountUserId: accountUserId,
+        );
       } finally {
         profileStore.close();
       }
       await SessionTokenStore.write(session.token);
+      await _completeLogin(
+        accountPhone: accountPhone,
+        accountUserId: accountUserId,
+        profileCompleted:
+            savedProfile?.completed == true || profile.hasProfileDetails,
+      );
       widget.state.updateProfile(
         nickname: savedProfile?.nickname.trim().isNotEmpty == true
             ? savedProfile!.nickname
@@ -766,10 +480,6 @@ class _LocalLoginScreenState extends State<LocalLoginScreen> {
             : widget.state.careTags,
       );
       widget.state.updateBorrowFlag(profile.borrowFlag);
-      await _completeLogin(
-        profileCompleted:
-            savedProfile?.completed == true || profile.hasProfileDetails,
-      );
     } on Object catch (error) {
       if (context.mounted) {
         showAppMessage(
@@ -1240,6 +950,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   late final Set<String> _tags = {...widget.state.careTags};
   final _picker = ImagePicker();
   bool _savingAvatar = false;
+  bool _avatarChanged = false;
 
   @override
   void dispose() {
@@ -1386,7 +1097,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       } on Object {
         // Keep the picker path when app storage is unavailable.
       }
-      if (mounted) setState(() => _avatarPath = path);
+      if (mounted) {
+        setState(() {
+          _avatarPath = path;
+          _avatarChanged = true;
+        });
+      }
     } on Object {
       if (mounted) showAppMessage(context, '无法读取头像，请检查相册权限');
     } finally {
@@ -1404,27 +1120,80 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       showAppMessage(context, '请至少选择一个养宠标签');
       return;
     }
+    UserProfile latestProfile;
+    try {
+      latestProfile = await _syncUserInfo(nickname: nickname);
+    } on Object catch (error) {
+      if (mounted) {
+        showAppMessage(
+          context,
+          '用户信息同步失败：${error.toString().replaceFirst('Bad state: ', '')}',
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
     await _syncMemberProfile(
       nickname: nickname,
       city: _city,
       careTags: _tags.toList(),
     );
     if (!mounted) return;
+    final latestNickname = latestProfile.name.trim().isEmpty
+        ? nickname
+        : latestProfile.name.trim();
+    final latestAvatar = latestProfile.avatarPath.trim().isEmpty
+        ? null
+        : latestProfile.avatarPath.trim();
     if (widget.editMode) {
       widget.state.updateProfile(
-        nickname: nickname,
-        avatarPath: _avatarPath,
+        nickname: latestNickname,
+        avatarPath: latestAvatar,
         city: _city,
         careTags: _tags.toList(),
       );
       Navigator.pop(context, true);
     } else {
       widget.state.completeOnboarding(
-        nickname: nickname,
-        avatarPath: _avatarPath,
+        nickname: latestNickname,
+        avatarPath: latestAvatar,
         city: _city,
         careTags: _tags.toList(),
       );
+    }
+  }
+
+  Future<UserProfile> _syncUserInfo({required String nickname}) async {
+    final token = await SessionTokenStore.read();
+    if (token == null || token.isEmpty) {
+      throw StateError('登录状态已失效，请重新登录');
+    }
+    final auth = AuthService();
+    try {
+      final current = await auth.fetchUserProfile(
+        token,
+        fallbackPhone: widget.state.accountPhone,
+      );
+      var avatar = current.avatarPath.trim();
+      if (_avatarChanged && _avatarPath != null) {
+        avatar = await auth.uploadAvatar(token: token, localPath: _avatarPath!);
+      }
+      final updated = await auth.updateUserProfile(
+        token: token,
+        name: nickname,
+        avatarPath: avatar,
+        birthday: current.birthday,
+        gender: current.gender,
+      );
+      final latest = await auth.fetchUserProfile(
+        token,
+        fallbackPhone: widget.state.accountPhone,
+      );
+      return latest.avatarPath.trim().isEmpty && updated.avatarPath.isNotEmpty
+          ? updated
+          : latest;
+    } finally {
+      auth.close();
     }
   }
 
@@ -1434,7 +1203,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     required List<String> careTags,
   }) async {
     final token = await SessionTokenStore.read();
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty || !widget.state.hasAccountIdentity) {
+      return;
+    }
     final store = MemberProfileStore();
     try {
       await store.save(
@@ -1442,6 +1213,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         nickname: nickname,
         city: city,
         careTags: careTags,
+        accountPhone: widget.state.accountPhone,
+        accountUserId: widget.state.accountUserId,
       );
     } on Object {
       if (mounted) showAppMessage(context, '资料已保存在本机，账号同步失败');

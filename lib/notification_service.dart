@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_10y.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
@@ -75,7 +74,6 @@ abstract final class PetNotificationService {
     }
   }
 
-  @visibleForTesting
   static List<PetReminder> buildPlan(
     AppState state, {
     DateTime? now,

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:encrypt/encrypt.dart';
 import 'package:flutter/foundation.dart' hide Key;
 import 'package:http/http.dart' as http;
@@ -7,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import 'api/api_client.dart';
 import 'api/api_settings.dart';
+import 'image_upload_service.dart';
 
 class AuthSession {
   const AuthSession({
@@ -53,25 +52,18 @@ class AuthService {
     http.Client? client,
     ApiClient? apiClient,
     void Function()? onUnauthorized,
-    bool? bypassNetworkForTests,
   }) : _api =
            apiClient ??
-           ApiClient(client: client, onUnauthorized: onUnauthorized),
-       _bypassNetwork =
-           bypassNetworkForTests ??
-           Platform.environment.containsKey('FLUTTER_TEST');
+           ApiClient(client: client, onUnauthorized: onUnauthorized);
 
   final ApiClient _api;
-  final bool _bypassNetwork;
+  late final ImageUploadService _imageUploader = ImageUploadService(_api);
   static const _passwordSecret = String.fromEnvironment(
     'LOGIN_PASSWORD_SECRET',
     defaultValue: '-mall--password-',
   );
 
-  bool get _testMode => _bypassNetwork;
-
   Future<void> sendLoginCode(String phone) async {
-    if (_testMode) return;
     await _api.put(
       '/mall_biz/ua/sms/verification_code/login_whocode',
       body: {'mobile': phone},
@@ -84,9 +76,6 @@ class AuthService {
     required String phone,
     required String code,
   }) async {
-    if (_testMode) {
-      return AuthSession(token: 'test-token', phone: phone, userName: phone);
-    }
     final result = await _api.post(
       '/mall_auth/ua/login_with_code',
       body: {
@@ -102,9 +91,6 @@ class AuthService {
     required String phone,
     required String password,
   }) async {
-    if (_testMode) {
-      return AuthSession(token: 'test-token', phone: phone, userName: phone);
-    }
     final encrypted = _encryptPassword(
       '${DateTime.now().millisecondsSinceEpoch}$password',
     );
@@ -122,51 +108,88 @@ class AuthService {
     String token, {
     required String fallbackPhone,
   }) async {
-    if (_testMode) {
-      return UserProfile(name: fallbackPhone, phone: fallbackPhone);
-    }
     try {
-      final result = await _api.get(
-        '/mall_user/user/ma/user_detail_info',
-        token: token,
-      );
-      final user = _unwrapUser(result);
-      return UserProfile(
-        name:
-            (user['nickName'] ??
-                    user['nickname'] ??
-                    user['userName'] ??
-                    user['name'] ??
-                    user['phone'] ??
-                    fallbackPhone)
-                .toString(),
-        phone: (user['phone'] ?? user['mobile'] ?? fallbackPhone).toString(),
-        userId: (user['userId'] ?? user['uid'] ?? user['id'] ?? '').toString(),
-        avatarPath: _resolveAvatarPath(
-          (user['pic'] ??
-                  user['avatar'] ??
-                  user['avatarUrl'] ??
-                  user['headImg'] ??
-                  user['headImgUrl'] ??
-                  '')
-              .toString(),
-        ),
-        birthday: (user['birthDate'] ?? user['birthday'] ?? '').toString(),
-        gender: (user['sex'] ?? user['gender'] ?? '').toString(),
-        borrowFlag: _parseFlag(user['borrowFlag']),
-      );
+      return await fetchUserProfile(token, fallbackPhone: fallbackPhone);
     } on Object {
       return UserProfile(name: fallbackPhone, phone: fallbackPhone);
     }
   }
 
+  Future<UserProfile> fetchUserProfile(
+    String token, {
+    required String fallbackPhone,
+  }) async {
+    final result = await _api.get(
+      '/mall_user/user/ma/user_detail_info',
+      token: token,
+    );
+    final user = _unwrapUser(result);
+    return UserProfile(
+      name:
+          (user['nickName'] ??
+                  user['nickname'] ??
+                  user['userName'] ??
+                  user['name'] ??
+                  user['phone'] ??
+                  fallbackPhone)
+              .toString(),
+      phone: (user['phone'] ?? user['mobile'] ?? fallbackPhone).toString(),
+      userId: (user['userId'] ?? user['uid'] ?? user['id'] ?? '').toString(),
+      avatarPath: _resolveAvatarPath(
+        (user['pic'] ??
+                user['avatar'] ??
+                user['avatarUrl'] ??
+                user['headImg'] ??
+                user['headImgUrl'] ??
+                '')
+            .toString(),
+      ),
+      birthday: (user['birthDate'] ?? user['birthday'] ?? '').toString(),
+      gender: (user['sex'] ?? user['gender'] ?? '').toString(),
+      borrowFlag: _parseFlag(user['borrowFlag']),
+    );
+  }
+
+  Future<UserProfile> updateUserProfile({
+    required String token,
+    required String name,
+    required String avatarPath,
+    required String birthday,
+    required String gender,
+  }) async {
+    await _api.put(
+      '/mall_user/user/set_user_info',
+      token: token,
+      body: {
+        'nickName': name,
+        'pic': avatarPath,
+        'sex': gender,
+        'birthDate': birthday,
+      },
+    );
+    return UserProfile(
+      name: name,
+      phone: '',
+      avatarPath: avatarPath,
+      birthday: birthday,
+      gender: gender,
+    );
+  }
+
+  Future<String> uploadAvatar({
+    required String token,
+    required String localPath,
+  }) {
+    return _imageUploader.uploadLocalPath(localPath, token: token);
+  }
+
   Future<void> logout(String token) async {
-    if (_testMode || token.isEmpty) return;
+    if (token.isEmpty) return;
     await _api.post('/mall_auth/ma/login_out', token: token);
   }
 
   Future<void> destroyAccount(String token, {bool forceDestroy = false}) async {
-    if (_testMode || token.isEmpty) return;
+    if (token.isEmpty) return;
     await _api.get(
       '/mall_user/user/destroy_user',
       query: {'forceDestroy': forceDestroy},

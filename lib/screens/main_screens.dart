@@ -2735,6 +2735,7 @@ class MineScreen extends StatelessWidget {
     required this.onOpenTools,
     required this.onOpenSettings,
     required this.onOpenAgreements,
+    required this.onOpenServiceAgreement,
   });
 
   final AppState state;
@@ -2746,6 +2747,7 @@ class MineScreen extends StatelessWidget {
   final VoidCallback onOpenTools;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenAgreements;
+  final VoidCallback onOpenServiceAgreement;
 
   @override
   Widget build(BuildContext context) {
@@ -2851,6 +2853,13 @@ class MineScreen extends StatelessWidget {
                   tone: MenuTone.brand,
                   onTap: onOpenAgreements,
                 ),
+                if (!state.isGuest)
+                  MenuRow(
+                    icon: Icons.support_agent_rounded,
+                    title: '服务中心',
+                    tone: MenuTone.brand,
+                    onTap: onOpenServiceAgreement,
+                  ),
               ],
             ),
           ),

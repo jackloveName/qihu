@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -68,9 +67,6 @@ class WeatherService {
   static final Map<String, (double, double)> _coordinateCache = {};
 
   static Future<WeatherSnapshot?> fetchForCity(String city) {
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      return Future.value(null);
-    }
     if (_cache != null &&
         _cacheCity == city &&
         _cacheTime != null &&

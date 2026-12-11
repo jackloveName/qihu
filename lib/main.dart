@@ -7,6 +7,7 @@ import 'app_theme.dart';
 import 'models.dart';
 import 'notification_service.dart';
 import 'screens/agreement_screen.dart';
+import 'screens/agreement/service_agreement_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/care_management_screens.dart';
 import 'screens/create_screens.dart';
@@ -17,22 +18,21 @@ import 'services/account_data_sync.dart';
 import 'services/auth_service.dart';
 import 'services/local_image_store.dart';
 import 'services/member_profile_store.dart';
+import 'storage/installation_state_store.dart';
 import 'storage/privacy_consent_store.dart';
 import 'storage/session_token_store.dart';
 import 'sheets.dart';
 import 'widgets/app_widgets.dart';
 
-typedef HomeSessionTokenLoader = Future<String?> Function();
-typedef HomeUserProfileLoader = Future<UserProfile> Function(String token);
-typedef HomeUpdateChecker = Future<AppUpdateCheckResult> Function(
-  BuildContext context,
-  int? borrowFlag,
-);
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await PetNotificationService.initialize();
   final state = await AppState.load();
+  final freshInstall = await InstallationStateStore.initialize();
+  if (freshInstall &&
+      (!state.signedIn || state.isGuest || !state.hasAccountIdentity)) {
+    await SessionTokenStore.clear();
+  }
   if (state.consumeGuestDataReset()) {
     await LocalImageStore.deleteAll();
   }
@@ -43,18 +43,9 @@ Future<void> main() async {
 }
 
 class PetCareApp extends StatelessWidget {
-  const PetCareApp({
-    super.key,
-    required this.state,
-    this.sessionTokenLoader,
-    this.userProfileLoader,
-    this.homeUpdateChecker,
-  });
+  const PetCareApp({super.key, required this.state});
 
   final AppState state;
-  final HomeSessionTokenLoader? sessionTokenLoader;
-  final HomeUserProfileLoader? userProfileLoader;
-  final HomeUpdateChecker? homeUpdateChecker;
 
   @override
   Widget build(BuildContext context) {
@@ -68,12 +59,7 @@ class PetCareApp extends StatelessWidget {
       builder: (context, child) {
         return _PreviewFrame(child: child ?? const SizedBox.shrink());
       },
-      home: AppShell(
-        state: state,
-        sessionTokenLoader: sessionTokenLoader,
-        userProfileLoader: userProfileLoader,
-        homeUpdateChecker: homeUpdateChecker,
-      ),
+      home: AppShell(state: state),
     );
   }
 }
@@ -129,18 +115,9 @@ class _PreviewFrame extends StatelessWidget {
 }
 
 class AppShell extends StatefulWidget {
-  const AppShell({
-    super.key,
-    required this.state,
-    this.sessionTokenLoader,
-    this.userProfileLoader,
-    this.homeUpdateChecker,
-  });
+  const AppShell({super.key, required this.state});
 
   final AppState state;
-  final HomeSessionTokenLoader? sessionTokenLoader;
-  final HomeUserProfileLoader? userProfileLoader;
-  final HomeUpdateChecker? homeUpdateChecker;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -216,7 +193,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
   }
 
-  void _scheduleHomeEntryFlow() {
+  void _scheduleHomeEntryFlow({bool immediate = false}) {
     if (_homeEntryFlowScheduled ||
         _homeEntryFlowRunning ||
         _tab != 0 ||
@@ -228,6 +205,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return;
     }
     _homeEntryFlowScheduled = true;
+    if (immediate) {
+      unawaited(_runHomeEntryFlow());
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_runHomeEntryFlow());
     });
@@ -245,30 +226,47 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _homeEntryFlowRunning = true;
     AuthService? auth;
     try {
-      final token =
-          await (widget.sessionTokenLoader ?? SessionTokenStore.read)();
+      final token = await SessionTokenStore.read();
       if (token == null || token.trim().isEmpty || !mounted) return;
-      final loader = widget.userProfileLoader;
-      final profile = loader != null
-          ? await loader(token)
-          : await (auth = AuthService()).getUserProfile(
-              token,
-              fallbackPhone: widget.state.nickname,
-            );
+      final profile = await (auth = AuthService()).fetchUserProfile(
+        token,
+        fallbackPhone: widget.state.nickname,
+      );
       if (!mounted ||
           _tab != 0 ||
           !widget.state.signedIn ||
           widget.state.isGuest) {
         return;
       }
+      widget.state.updateProfile(
+        nickname: profile.name.trim().isEmpty
+            ? widget.state.nickname
+            : profile.name.trim(),
+        avatarPath: profile.avatarPath.trim().isEmpty
+            ? null
+            : profile.avatarPath.trim(),
+        city: widget.state.city,
+        careTags: widget.state.careTags,
+      );
       widget.state.updateBorrowFlag(profile.borrowFlag);
       if (!widget.state.updateChecksAllowed || !mounted) return;
 
-      final checker =
-          widget.homeUpdateChecker ??
-          (context, borrowFlag) =>
-              AppUpdateService().checkAndShow(context, borrowFlag: borrowFlag);
-      await checker(context, widget.state.borrowFlag);
+      final result = await AppUpdateService().checkAndShow(
+        context,
+        borrowFlag: widget.state.borrowFlag,
+      );
+      if (result.dialogShown ||
+          !mounted ||
+          _tab != 0 ||
+          !widget.state.signedIn ||
+          widget.state.isGuest) {
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => ServiceAgreementScreen(state: widget.state),
+        ),
+      );
     } on Object {
       // User detail or update failures stay silent; retry on the next entry.
     } finally {
@@ -319,16 +317,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return;
     }
     final token = await SessionTokenStore.read();
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty || !widget.state.hasAccountIdentity) {
+      return;
+    }
     final store = MemberProfileStore();
     try {
-      final saved = await store.read(token);
+      final saved = await store.read(
+        token,
+        accountPhone: widget.state.accountPhone,
+        accountUserId: widget.state.accountUserId,
+      );
       if (saved?.completed == true) return;
       await store.save(
         token: token,
         nickname: widget.state.nickname,
         city: widget.state.city,
         careTags: widget.state.careTags,
+        accountPhone: widget.state.accountPhone,
+        accountUserId: widget.state.accountUserId,
       );
     } on Object {
       // The local profile remains usable when the account sync is unavailable.
@@ -424,6 +430,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                         onOpenTools: _openTools,
                         onOpenSettings: _openSettings,
                         onOpenAgreements: _openAgreements,
+                        onOpenServiceAgreement: _openServiceAgreement,
                       ),
                     ],
                   ),
@@ -444,13 +451,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (_tab == index) {
       if (index == 0) {
         _homeEntryFlowScheduled = false;
-        _scheduleHomeEntryFlow();
+        _scheduleHomeEntryFlow(immediate: true);
       }
       return;
     }
     setState(() => _tab = index);
     _homeEntryFlowScheduled = false;
-    if (index == 0) _scheduleHomeEntryFlow();
+    if (index == 0) _scheduleHomeEntryFlow(immediate: true);
   }
 
   Future<void> _openPet(String petId) async {
@@ -494,6 +501,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _openTemplates() =>
       _openStack(SpeciesTemplateLibraryScreen(state: widget.state));
   void _openAgreements() => _openStack(const AgreementsScreen());
+  void _openServiceAgreement() =>
+      _openStack(ServiceAgreementScreen(state: widget.state));
   void _openKnowledge() => _openStack(const KnowledgeScreen());
   void _openTools() => _openStack(const ToolsScreen());
   void _openSettings() => _openStack(SettingsScreen(state: widget.state));

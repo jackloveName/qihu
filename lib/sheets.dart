@@ -1990,50 +1990,6 @@ class _ToolResult extends StatelessWidget {
   }
 }
 
-class DeleteDemoSheet extends StatelessWidget {
-  const DeleteDemoSheet({
-    super.key,
-    required this.state,
-    required this.onReset,
-  });
-
-  final AppState state;
-  final VoidCallback onReset;
-
-  @override
-  Widget build(BuildContext context) {
-    return AppSheetFrame(
-      title: '删除演示数据？',
-      maxHeightFactor: 0.52,
-      footer: Row(
-        children: [
-          Expanded(
-            child: PrimaryButton(
-              label: '取消',
-              ghost: true,
-              onPressed: () => Navigator.pop(context),
-            ),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: PrimaryButton(
-              label: '删除演示数据',
-              onPressed: () {
-                state.resetDemo();
-                showAppMessageAndPop(context, '演示数据已重置', afterPop: onReset);
-              },
-            ),
-          ),
-        ],
-      ),
-      child: const Callout(
-        type: CalloutType.danger,
-        message: '此操作只影响当前演示中的本地体验数据。正式产品会提供导出、7 天撤销窗口和身份验证。',
-      ),
-    );
-  }
-}
-
 class ReportPreviewSheet extends StatelessWidget {
   const ReportPreviewSheet({
     super.key,

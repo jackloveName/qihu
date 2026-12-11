@@ -1,0 +1,261 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../app_theme.dart';
+import '../../models.dart';
+import '../../services/auth_service.dart';
+import '../../services/borrow_agreement_service.dart';
+import '../../services/local_image_store.dart';
+import '../../storage/session_token_store.dart';
+import '../../widgets/app_widgets.dart';
+import 'agreement_web_view.dart';
+import 'three_web_view_screen.dart';
+
+class ServiceAgreementScreen extends StatefulWidget {
+  const ServiceAgreementScreen({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  State<ServiceAgreementScreen> createState() => _ServiceAgreementScreenState();
+}
+
+class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
+  late final BorrowAgreementService _agreement;
+  late final AuthService _auth;
+
+  String _entryBaseUrl = '';
+  String _webViewUrl = '';
+  String _sessionToken = '';
+  String _errorMessage = '服务配置读取失败，请稍后重试';
+  String _appName = '金灵栖护';
+  int _refreshKey = 0;
+  bool _loading = true;
+  bool _messagePending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _agreement = BorrowAgreementService();
+    _auth = AuthService(onUnauthorized: _handleUnauthorized);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadEntryUrl());
+  }
+
+  @override
+  void dispose() {
+    _agreement.close();
+    _auth.close();
+    super.dispose();
+  }
+
+  Future<void> _loadEntryUrl({bool force = false}) async {
+    if (!force && _loading && _webViewUrl.isNotEmpty) return;
+    setState(() {
+      _loading = true;
+      _errorMessage = '服务配置读取失败，请稍后重试';
+    });
+    try {
+      final token = await SessionTokenStore.read();
+      if (token == null || token.trim().isEmpty) {
+        throw const FormatException('登录状态已失效，请重新登录');
+      }
+      final baseUrl = await _agreement.fetchEntryUrl();
+      final package = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      _sessionToken = token.trim();
+      _appName = package.appName.trim().isEmpty
+          ? '金灵栖护'
+          : package.appName.trim();
+      _entryBaseUrl = baseUrl;
+      _webViewUrl = _buildEntryUrl(baseUrl);
+      setState(() => _refreshKey += 1);
+    } catch (error) {
+      if (!mounted) return;
+      _entryBaseUrl = '';
+      _webViewUrl = '';
+      setState(() => _errorMessage = _friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  String _buildEntryUrl(String baseUrl) {
+    final base = Uri.parse(baseUrl);
+    final statusHeight = MediaQuery.paddingOf(context).top.round();
+    return base
+        .replace(
+          queryParameters: {
+            ...base.queryParameters,
+            'token': _sessionToken,
+            'statusHeight': '$statusHeight',
+            'appName': _appName,
+          },
+        )
+        .toString();
+  }
+
+  void _handleMessage(Object? rawMessage) {
+    final action = AgreementWebAction.parse(rawMessage);
+    if (action == null) return;
+    if (kDebugMode) debugPrint('[AgreementBridge] action=${action.action}');
+    unawaited(_executeAction(action));
+  }
+
+  Future<void> _executeAction(AgreementWebAction action) async {
+    if (_messagePending) return;
+    final normalizedAction = action.action.toLowerCase();
+    if (normalizedAction == 'three') {
+      final url = _resolveThreeTarget(action.path);
+      if (!isSafeWebUrl(url)) {
+        showAppMessage(context, '链接地址无效');
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(builder: (_) => ThreeWebViewScreen(url: url)),
+      );
+      return;
+    }
+    if (normalizedAction != 'logout' && normalizedAction != 'deleteaccount') {
+      return;
+    }
+
+    _messagePending = true;
+    try {
+      if (normalizedAction == 'logout') {
+        try {
+          await _auth.logout(_sessionToken);
+        } on Object {
+          // Local logout remains available if the server cannot be reached.
+        }
+        await SessionTokenStore.clear();
+        widget.state.signOut();
+      } else {
+        await _auth.destroyAccount(_sessionToken);
+        await SessionTokenStore.clear();
+        try {
+          await LocalImageStore.deleteAll();
+        } on Object {
+          // Account deletion already completed on the server.
+        }
+        widget.state.deleteLocalAccount();
+      }
+      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+    } catch (error) {
+      if (!mounted) return;
+      showAppMessage(
+        context,
+        '${normalizedAction == 'logout' ? '退出登录' : '注销账号'}失败：'
+        '${_friendlyError(error)}',
+      );
+    } finally {
+      _messagePending = false;
+    }
+  }
+
+  String _resolveThreeTarget(String value) {
+    final normalized = normalizeThreeWebUrl(value);
+    if (isSafeWebUrl(normalized) || _entryBaseUrl.isEmpty) return normalized;
+    final base = Uri.tryParse(_entryBaseUrl);
+    final relative = Uri.tryParse(value.trim());
+    if (base == null || relative == null) return normalized;
+    return normalizeThreeWebUrl(base.resolveUri(relative).toString());
+  }
+
+  void _handleUnauthorized() {
+    unawaited(_expireSession());
+  }
+
+  Future<void> _expireSession() async {
+    await SessionTokenStore.clear();
+    widget.state.signOut();
+    if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    if (!isSafeWebUrl(url)) return;
+    final uri = Uri.parse(url);
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } on Object {
+      if (mounted) showAppMessage(context, '无法打开外部链接');
+    }
+  }
+
+  String _friendlyError(Object error) {
+    return error
+        .toString()
+        .replaceFirst('FormatException: ', '')
+        .replaceFirst('Bad state: ', '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_webViewUrl.isNotEmpty) {
+      return ColoredBox(
+        color: Colors.white,
+        child: AgreementWebView(
+          key: ValueKey(_refreshKey),
+          url: _webViewUrl,
+          onMessage: _handleMessage,
+          onExternalUrl: _openExternalUrl,
+        ),
+      );
+    }
+    return Scaffold(
+      backgroundColor: AppColors.canvas,
+      body: AppBackground(
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 54,
+                    height: 54,
+                    decoration: BoxDecoration(
+                      color: AppColors.brandWash,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(
+                      Icons.pets_rounded,
+                      color: AppColors.brand,
+                      size: 27,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    _loading ? '正在进入服务' : '暂时无法进入',
+                    style: AppText.display(19),
+                  ),
+                  const SizedBox(height: 9),
+                  Text(
+                    _loading ? '正在校验账号与服务配置' : _errorMessage,
+                    textAlign: TextAlign.center,
+                    style: AppText.body(
+                      12.5,
+                      color: AppColors.muted,
+                      height: 1.65,
+                    ),
+                  ),
+                  if (!_loading) ...[
+                    const SizedBox(height: 22),
+                    PrimaryButton(
+                      label: '重新加载',
+                      onPressed: () => _loadEntryUrl(force: true),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
