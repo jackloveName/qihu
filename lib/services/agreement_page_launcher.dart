@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../config/app_config.dart';
+import 'document_preview_service.dart';
 
 abstract final class AgreementPageLauncher {
   static Future<bool> open(String protocolKey) async {
@@ -21,10 +21,12 @@ abstract final class AgreementPageLauncher {
         if (identity.contactEmail.isNotEmpty) 'email': identity.contactEmail,
       },
     );
-    try {
-      return await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
-    } on Object {
-      return false;
-    }
+    return DocumentPreviewService.open(
+      url: uri.toString(),
+      requestId:
+          'protocol-${protocolKey.trim().isEmpty ? 'page' : protocolKey.trim()}-'
+          '${DateTime.now().microsecondsSinceEpoch}',
+      title: '协议详情',
+    );
   }
 }

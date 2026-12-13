@@ -6,13 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_theme.dart';
 import '../widgets/app_widgets.dart';
 import 'api/api_client.dart';
 import 'api/api_settings.dart';
 import 'api/config_api.dart';
+import 'document_preview_service.dart';
 
 class AppUpdateInfo {
   const AppUpdateInfo({
@@ -165,10 +165,7 @@ class AppUpdateService {
   }
 
   Future<void> _openDownload(BuildContext context, String url) async {
-    final uri = Uri.tryParse(url);
-    final opened =
-        uri != null &&
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final opened = await DocumentPreviewService.openSystem(url);
     if (!opened) {
       await Clipboard.setData(ClipboardData(text: url));
       if (context.mounted) {

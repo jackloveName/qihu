@@ -12,5 +12,12 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let documentPreviewChannel = FlutterMethodChannel(
+      name: CareDocumentPreviewCoordinator.channelName,
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    documentPreviewCoordinator = CareDocumentPreviewCoordinator(channel: documentPreviewChannel)
   }
+
+  private var documentPreviewCoordinator: CareDocumentPreviewCoordinator?
 }

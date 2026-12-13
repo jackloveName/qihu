@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/borrow_agreement_service.dart';
 import '../../widgets/app_widgets.dart';
@@ -26,24 +25,7 @@ class _ThreeWebViewScreenState extends State<ThreeWebViewScreen> {
         Navigator.pop(context);
         return;
       }
-      if (isExternalWebUrl(url)) _openExternal(url);
     });
-  }
-
-  Future<void> _openExternal(String url) async {
-    final uri = Uri.tryParse(normalizeThreeWebUrl(url));
-    var opened = false;
-    if (uri != null) {
-      try {
-        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } on Object {
-        opened = false;
-      }
-    }
-    if (mounted) {
-      if (!opened) showAppMessage(context, '无法打开外部链接');
-      Navigator.pop(context);
-    }
   }
 
   @override
@@ -58,12 +40,15 @@ class _ThreeWebViewScreenState extends State<ThreeWebViewScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
-      body: isSafeWebUrl(url) && !isExternalWebUrl(url)
+      body: isSafeWebUrl(url)
           ? AgreementWebView(
               key: ValueKey(url),
               url: url,
+              title: '页面详情',
               onMessage: (_) {},
-              onExternalUrl: _openExternal,
+              onClosed: () {
+                if (mounted) Navigator.of(context).maybePop();
+              },
             )
           : const SizedBox.shrink(),
     );

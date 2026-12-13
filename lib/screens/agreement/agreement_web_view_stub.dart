@@ -5,12 +5,14 @@ class AgreementWebView extends StatelessWidget {
     super.key,
     required this.url,
     required this.onMessage,
-    this.onExternalUrl,
+    this.onClosed,
+    this.title = '服务',
   });
 
   final String url;
   final ValueChanged<Object?> onMessage;
-  final ValueChanged<String>? onExternalUrl;
+  final VoidCallback? onClosed;
+  final String title;
 
   @override
   Widget build(BuildContext context) {

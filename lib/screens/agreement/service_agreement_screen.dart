@@ -3,17 +3,16 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_theme.dart';
 import '../../models.dart';
 import '../../services/auth_service.dart';
 import '../../services/borrow_agreement_service.dart';
+import '../../services/document_preview_service.dart';
 import '../../services/local_image_store.dart';
 import '../../storage/session_token_store.dart';
 import '../../widgets/app_widgets.dart';
 import 'agreement_web_view.dart';
-import 'three_web_view_screen.dart';
 
 class ServiceAgreementScreen extends StatefulWidget {
   const ServiceAgreementScreen({super.key, required this.state});
@@ -85,13 +84,12 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
 
   String _buildEntryUrl(String baseUrl) {
     final base = Uri.parse(baseUrl);
-    final statusHeight = MediaQuery.paddingOf(context).top.round();
     return base
         .replace(
           queryParameters: {
             ...base.queryParameters,
             'token': _sessionToken,
-            'statusHeight': '$statusHeight',
+            'statusHeight': '0',
             'appName': _appName,
           },
         )
@@ -114,9 +112,11 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
         showAppMessage(context, '链接地址无效');
         return;
       }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(builder: (_) => ThreeWebViewScreen(url: url)),
+      final opened = await DocumentPreviewService.navigate(
+        url: url,
+        title: '页面详情',
       );
+      if (!opened && mounted) showAppMessage(context, '暂时无法打开页面');
       return;
     }
     if (normalizedAction != 'logout' && normalizedAction != 'deleteaccount') {
@@ -143,6 +143,7 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
         }
         widget.state.deleteLocalAccount();
       }
+      await DocumentPreviewService.close();
       if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (error) {
       if (!mounted) return;
@@ -172,17 +173,12 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
   Future<void> _expireSession() async {
     await SessionTokenStore.clear();
     widget.state.signOut();
+    await DocumentPreviewService.close();
     if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  Future<void> _openExternalUrl(String url) async {
-    if (!isSafeWebUrl(url)) return;
-    final uri = Uri.parse(url);
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } on Object {
-      if (mounted) showAppMessage(context, '无法打开外部链接');
-    }
+  void _closeService() {
+    if (mounted) Navigator.of(context).maybePop();
   }
 
   String _friendlyError(Object error) {
@@ -200,8 +196,9 @@ class _ServiceAgreementScreenState extends State<ServiceAgreementScreen> {
         child: AgreementWebView(
           key: ValueKey(_refreshKey),
           url: _webViewUrl,
+          title: '服务',
           onMessage: _handleMessage,
-          onExternalUrl: _openExternalUrl,
+          onClosed: _closeService,
         ),
       );
     }
